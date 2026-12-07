@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>TOKEN RADAR</h1>
+    <p class="sub">Which pre-token protocols would be worth the most if they launched — and how to farm them.</p>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="board" class="on">Board</button>
+  <button data-tab="live">Live tokens — set aside</button>
+  <button data-tab="universe">Universe — all 758</button>
+</nav>
+<section class="controls" id="controls">
+  <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
+  <select id="cat" aria-label="Category"><option value="all">All categories</option></select>
+  <select id="ready" aria-label="Minimum readiness"><option value="0">Readiness: any</option><option value="50">Readiness ≥ 50</option><option value="70">Readiness ≥ 70</option></select>
+  <label class="chk"><input id="watch" type="checkbox"> Watchlist only</label>
+  <span class="count" id="count"></span>
+</section>
+<main id="main" aria-busy="true"></main>
+<section class="method" id="method"></section>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
