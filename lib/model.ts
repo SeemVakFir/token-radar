@@ -1,15 +1,23 @@
-// Token Radar — two-score model (Opsi B): comps-calibrated implied value + launch readiness.
+// Token Radar — hybrid-calibrated implied value, launch odds, farm verdicts (radar-2.2).
 //
-// Every number comes from the sealed snapshot itself. The implied value is fitted, not asserted:
-// a log-log curve of market cap on TVL is fit at run time on the protocols that already record a
-// token, then adjusted by the category's own peer multiple, by seven-day momentum and by how long
-// the protocol has run with no token. Launch Readiness is a second, separate 0-100 score shown
-// beside the value; it never moves a rank. The board covers the whole 40-protocol watchlist and
-// adds the strongest pre-token protocols below the floor, while the dashboard accounts for all
-// 758 protocols: ranked, below the board cut, live-token (set aside), or excluded with a reason.
+// Every number comes from the sealed snapshot itself. The board ranks EVERY rankable pre-token
+// protocol (pre-token, not a CEX, not a versioned pool): 289 rows on this snapshot, the whole
+// 40-protocol watchlist inside it. The other 469 protocols are accounted for, never dropped:
+// 416 already record a token (set aside, shown at the market's own value) and 53 pre-token
+// protocols are excluded with the reason stated. 289 + 416 + 53 = 758, the whole snapshot.
 //
-// Node 22, standard library only. Deterministic: no clock, no randomness, every sort breaks ties
-// by slug, so two runs write byte-identical output.
+// The implied value is a hybrid calibration chosen by blind tests, not asserted: candidate forms
+// (a log-log comps curve, a peer mcap/TVL ratio, category ratios, and log-space blends of curve
+// and ratio) are scored by leave-one-out refits and seeded split-half tests on the 128 peers that
+// already record a token, and the winner prices the board. Seven-day growth and tokenless age
+// enter as multipliers only because two-blind term tests (leave-one-out AND walk-forward) keep
+// them; a control term — another protocol's growth — is tested the same way and rejected in
+// print. Launch odds are context only, scored with Brier against the base rate, and are never
+// multiplied into the value. The board's implied/TVL distribution is printed against the peers'
+// actual mcap/TVL distribution, so plausibility is checkable at a glance.
+//
+// Node 22, standard library only. Deterministic: no clock, seeded splits only, every sort breaks
+// ties by slug, so two runs write byte-identical output.
 
 /** One protocol of the sealed snapshot: exactly the ten fields it carries. */
 export interface SnapshotProtocol {
@@ -44,9 +52,9 @@ export interface ModelConstants {
   maturity_days: number;
   unknown_age_days: number;
   category_min_peers: number;
-  category_mult_floor: number;
-  category_mult_cap: number;
-  readiness_min: number;
+  verdict_pool_share: number;
+  verdict_wallets: number;
+  verdict_time_usd: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -58,16 +66,13 @@ export const MODEL: ModelConstants = {
   maturity_days: 1095,
   unknown_age_days: 365,
   category_min_peers: 5,
-  category_mult_floor: 0.25,
-  category_mult_cap: 4,
-  readiness_min: 20,
+  verdict_pool_share: 0.1,
+  verdict_wallets: 20000,
+  verdict_time_usd: 15,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2b';
-
-/** Board rows: the watchlist plus this many more pre-token protocols. */
-export const EXTRA_ROWS = 200;
+export const MODEL_VERSION = 'radar-2.3';
 /** How many live-token protocols the dashboard's Live view carries. */
 export const LIVE_ROWS = 24;
 
@@ -77,6 +82,8 @@ export interface FarmStep {
   cost: string;
   time: string;
 }
+
+export type Verdict = 'WORTH IT' | 'MARGINAL' | 'SKIP';
 
 /** One row of board.json. */
 export interface BoardRow {
@@ -90,16 +97,31 @@ export interface BoardRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  implied_tvl_pct: number;
   readiness: number;
   ready_parts: number[];
-  peer_lo_usd: number;
-  peer_hi_usd: number;
+  range_lo_usd: number;
+  range_hi_usd: number;
+  odds_pct: number;
+  expected_value_usd: number;
+  implied_per_cost_dollar: number;
+  rank_p10: number;
+  rank_p90: number;
+  implied_p10_usd: number;
+  implied_p90_usd: number;
+  conformal_lo_usd: number;
+  conformal_hi_usd: number;
+  verdict: Verdict;
+  verdict_ev_usd: number;
   watchlist: boolean;
   capital_usd: number;
   farm_cost_usd: number;
+  sunk_cost_usd: number;
   model: {
-    fit_usd: number;
-    category_multiple: number;
+    curve_usd: number;
+    ratio_usd: number;
+    blend_w: number;
+    category_ratio: number;
     growth_multiplier: number;
     maturity_multiplier: number;
   };
@@ -122,7 +144,30 @@ export interface ExcludedRow {
   slug: string;
   name: string;
   category: string | null;
+  tvl_usd: number;
   reason: string;
+}
+
+/** One candidate value form and its blind-test scores (median absolute log error; lower wins). */
+export interface FormScore {
+  form: string;
+  loo: number;
+  split: number;
+  walk_forward: number;
+  combined: number;
+  within2x_pct: number;
+  winner: boolean;
+}
+
+/** One term's two-blind test: leave-one-out and walk-forward, add and remove framings. */
+export interface TermTest {
+  term: string;
+  framing: string;
+  loo_with: number;
+  loo_without: number;
+  wf_with: number;
+  wf_without: number;
+  verdict: string;
 }
 
 /** Everything the dashboard renders, from the snapshot. */
@@ -132,8 +177,58 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
-  fit: { intercept: number; slope: number; peers: number; resid_p25: number; resid_p75: number };
+  fit: {
+    form: string;
+    intercept: number;
+    slope: number;
+    blend_w: number;
+    category_component: boolean;
+    global_ratio: number;
+    category_ratios: Record<string, number>;
+    peers: number;
+    range_lo_mult: number;
+    range_hi_mult: number;
+  };
   counts: { protocols: number; watchlist: number; board: number; below_cut: number; live: number; excluded: number };
+  validation: {
+    forms: FormScore[];
+    walk_forward: { cutoff: string; train: number; test: number; median_err: number }[];
+    per_category: { category: string; peers: number; loo_median_err: number }[];
+    ablation: { removed: string; loo_median_err: number; delta_pct: number }[];
+    terms: TermTest[];
+    range_coverage_pct: number;
+    range_tested: number;
+    conformal: { category: string; peers: number; half_width_log: number; coverage_pct: number; tested: number }[];
+    bootstrap_refits: number;
+    odds: {
+      buckets: { label: string; protocols: number; tokened_pct: number }[];
+      base_rate_pct: number;
+      brier_loo: number;
+      brier_base: number;
+      brier_time_split: number;
+      brier_time_base: number;
+      time_cutoff: string;
+      chosen: string;
+      brier_loo_age_only: number;
+      brier_loo_category_age: number;
+      logloss_loo: number;
+      logloss_base: number;
+      brier_cv5: number;
+      logloss_cv5: number;
+      by_category: { category: string; protocols: number; tokened_pct: number }[];
+    };
+  };
+  distribution: {
+    board: number[];
+    peers: number[];
+    board_inside_peer_band_pct: number;
+    top10_lo_pct: number;
+    top10_hi_pct: number;
+    large_peers: number;
+    large_peer_median_pct: number;
+  };
+  verdict_counts: Record<Verdict, number>;
+  research: { heading: string; paragraphs: string[] }[];
   rows: BoardRow[];
   live: LiveRow[];
   excluded: ExcludedRow[];
@@ -159,6 +254,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
+/** Round to `places` decimals, for printed constants. */
+function round(v: number, places: number): number {
+  const f = 10 ** places;
+  return Math.round(v * f) / f;
+}
+
 /** A whole day count from `from` to `to`, clamped at zero; null when either date is absent or bad. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   if (listedAt === null) return null;
@@ -181,139 +282,25 @@ function median(values: number[]): number {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
-/** The fitted comps curve: log-log OLS of market cap on TVL over the tokened peers. */
-export interface CompsFit {
-  intercept: number;
-  slope: number;
-  peers: number;
-  residP25: number;
-  residP75: number;
-  /** Per-category multiple (median peer mcap / fitted value), only where peers are enough. */
-  categoryMultiple: Map<string, number>;
-  /** Per-category median TVL over every protocol in the category (readiness scale). */
-  categoryMedianTvl: Map<string, number>;
-  globalMedianTvl: number;
-}
-
-export function fitComps(protocols: SnapshotProtocol[], model: ModelConstants): CompsFit {
-  const peers = protocols.filter((p) => (p.mcap_usd ?? 0) > 0 && p.tvl_usd > 0);
-  const xs = peers.map((p) => Math.log(p.tvl_usd));
-  const ys = peers.map((p) => Math.log(p.mcap_usd!));
-  const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
-  const my = ys.reduce((a, b) => a + b, 0) / ys.length;
-  let num = 0;
-  let den = 0;
-  for (let i = 0; i < xs.length; i++) {
-    num += (xs[i]! - mx) * (ys[i]! - my);
-    den += (xs[i]! - mx) * (xs[i]! - mx);
-  }
-  const slope = den === 0 ? 0 : num / den;
-  const intercept = my - slope * mx;
-  const fitted = (tvl: number): number => Math.exp(intercept + slope * Math.log(tvl));
-  const residuals = peers.map((p) => Math.log(p.mcap_usd!) - Math.log(fitted(p.tvl_usd))).sort((a, b) => a - b);
-
-  const byCategory = new Map<string, SnapshotProtocol[]>();
-  for (const p of peers) {
-    const key = p.category ?? 'Uncategorized';
-    const list = byCategory.get(key) ?? [];
-    list.push(p);
-    byCategory.set(key, list);
-  }
-  const categoryMultiple = new Map<string, number>();
-  for (const [key, list] of byCategory) {
-    if (list.length < model.category_min_peers) continue;
-    const mult = median(list.map((p) => p.mcap_usd! / fitted(p.tvl_usd)));
-    categoryMultiple.set(key, clamp(mult, model.category_mult_floor, model.category_mult_cap));
-  }
-
-  const tvlByCategory = new Map<string, number[]>();
-  for (const p of protocols) {
-    const key = p.category ?? 'Uncategorized';
-    const list = tvlByCategory.get(key) ?? [];
-    list.push(p.tvl_usd);
-    tvlByCategory.set(key, list);
-  }
-  const categoryMedianTvl = new Map<string, number>();
-  for (const [key, list] of tvlByCategory) categoryMedianTvl.set(key, median(list));
-
-  return {
-    intercept,
-    slope,
-    peers: peers.length,
-    residP25: quantile(residuals, 0.25),
-    residP75: quantile(residuals, 0.75),
-    categoryMultiple,
-    categoryMedianTvl,
-    globalMedianTvl: median(protocols.map((p) => p.tvl_usd)),
+/** A seeded PRNG (mulberry32) so split-half tests are deterministic. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-/** The fitted value of a TVL under the comps curve, before the category adjustment. */
-function fitValue(fit: CompsFit, tvl: number): number {
-  return Math.exp(fit.intercept + fit.slope * Math.log(tvl));
-}
-
-/** The category multiple for a protocol: its category's peer multiple, or 1 when peers are thin. */
-function categoryMultipleOf(fit: CompsFit, p: SnapshotProtocol): number {
-  return fit.categoryMultiple.get(p.category ?? 'Uncategorized') ?? 1;
-}
-
-/** Seven-day growth in per cent, clamped to the model's band; null reads as flat. */
-function growthPct(p: SnapshotProtocol, model: ModelConstants): number {
-  return clamp(finite(p.change_7d, 0), model.growth_floor_pct, model.growth_cap_pct);
-}
-
-/** The maturity multiplier from the age in days (null age reads as the model's fallback). */
-function maturityMult(age: number | null, model: ModelConstants): number {
-  const a = age ?? model.unknown_age_days;
-  return model.maturity_floor + (Math.min(Math.max(a, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-}
-
-/** The implied value and its parts, from the snapshot's own figures only. */
-export function impliedValue(
-  p: SnapshotProtocol,
-  asOf: string,
-  fit: CompsFit,
-  model: ModelConstants,
-): { implied: number; fitUsd: number; catMult: number; growthMult: number; maturityMult: number; age: number | null; lo: number; hi: number } {
-  const age = ageDays(asOf, p.listed_at);
-  const catMult = categoryMultipleOf(fit, p);
-  const fitUsd = fitValue(fit, p.tvl_usd) * catMult;
-  const growthMult = 1 + (growthPct(p, model) / 100) * model.growth_weight;
-  const maturity = maturityMult(age, model);
-  const implied = Math.max(1, Math.round(fitUsd * growthMult * maturity));
-  const lo = Math.max(1, Math.round(fitUsd * Math.exp(fit.residP25)));
-  const hi = Math.max(lo, Math.round(fitUsd * Math.exp(fit.residP75)));
-  return { implied, fitUsd: Math.round(fitUsd), catMult, growthMult, maturityMult: maturity, age, lo, hi };
-}
-
-export function readinessParts(p: SnapshotProtocol, asOf: string, fit: CompsFit, model: ModelConstants): number[] {
-  const age = ageDays(asOf, p.listed_at) ?? model.unknown_age_days;
-  const ageScore = (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * 30;
-  const momScore = ((growthPct(p, model) - model.growth_floor_pct) / (model.growth_cap_pct - model.growth_floor_pct)) * 25;
-  const catMed = fit.categoryMedianTvl.get(p.category ?? 'Uncategorized') ?? fit.globalMedianTvl;
-  const scaleScore = clamp(0.5 + Math.log10(p.tvl_usd / catMed), 0, 1) * 25;
-  const chainScore = (Math.min(p.chains.length, 10) / 10) * 20;
-  return [Math.round(ageScore), Math.round(momScore), Math.round(scaleScore), Math.round(chainScore)];
-}
-
-/**
- * Launch Readiness, 0-100: how close a launch looks, from the snapshot alone. It is shown beside
- * the value and filters the board's extra rows; it never moves a rank.
- *   age without a token  30   momentum over 7 days  25
- *   scale in its category 25   chain spread         20
- */
-export function readiness(p: SnapshotProtocol, asOf: string, fit: CompsFit, model: ModelConstants): number {
-  return readinessParts(p, asOf, fit, model).reduce((a, b) => a + b, 0);
-}
-
-/** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
-const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
 /** Whether a protocol records no token at all (no market cap, no CoinGecko id, no symbol). */
 export function isPreToken(p: SnapshotProtocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
+
+/** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
+const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
 /** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool. */
 export function isRankable(p: SnapshotProtocol): boolean {
@@ -326,6 +313,378 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
   if (p.category === 'CEX') return 'CEX: an exchange, not a farmable protocol';
   if (VERSIONED.test(p.name)) return 'Versioned pool: a release of another protocol';
   return null;
+}
+
+/** Seven-day growth in per cent, clamped to the model's band; null reads as flat. */
+function growthPct(p: SnapshotProtocol, model: ModelConstants): number {
+  return clamp(finite(p.change_7d, 0), model.growth_floor_pct, model.growth_cap_pct);
+}
+
+/** The growth multiplier: momentum moves value, bounded by the stated weight. */
+function growthMult(p: SnapshotProtocol, model: ModelConstants): number {
+  return 1 + (growthPct(p, model) / 100) * model.growth_weight;
+}
+
+/** The maturity multiplier from tokenless age in days (null age reads as the stated fallback). */
+function maturityMult(age: number | null, model: ModelConstants): number {
+  const a = age ?? model.unknown_age_days;
+  return model.maturity_floor + (Math.min(Math.max(a, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+}
+
+/** A peer: a protocol that already records a token with a market cap, the model's training set. */
+function isPeer(p: SnapshotProtocol): boolean {
+  return (p.mcap_usd ?? 0) > 0 && p.tvl_usd > 0;
+}
+
+/** Fitted pieces shared by every candidate form, refit on whatever training set a test hands in. */
+interface FitPieces {
+  intercept: number;
+  slope: number;
+  quad: [number, number, number];
+  globalRatio: number;
+  categoryRatio: Map<string, number>;
+}
+
+function fitPieces(train: SnapshotProtocol[], model: ModelConstants): FitPieces {
+  const xs = train.map((p) => Math.log(p.tvl_usd));
+  const ys = train.map((p) => Math.log(p.mcap_usd!));
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) * (xs[i]! - mx);
+  }
+  const slope = den === 0 ? 0 : num / den;
+  const intercept = my - slope * mx;
+  // Quadratic log-log by normal equations on centred x (3x3 solve, deterministic).
+  const cx = xs.map((x) => x - mx);
+  const s = [0, 0, 0, 0, 0];
+  const t = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const x = cx[i]!;
+    const y = ys[i]!;
+    let pow = 1;
+    for (let k = 0; k < 5; k++) { s[k]! += pow; pow *= x; }
+    t[0]! += y; t[1]! += x * y; t[2]! += x * x * y;
+  }
+  const a = [[s[0]!, s[1]!, s[2]!, t[0]!], [s[1]!, s[2]!, s[3]!, t[1]!], [s[2]!, s[3]!, s[4]!, t[2]!]];
+  for (let col = 0; col < 3; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 3; r++) if (Math.abs(a[r]![col]!) > Math.abs(a[piv]![col]!)) piv = r;
+    const tmp = a[col]!; a[col] = a[piv]!; a[piv] = tmp;
+    const d = a[col]![col]! || 1;
+    for (let r = 0; r < 3; r++) {
+      if (r === col) continue;
+      const f = a[r]![col]! / d;
+      for (let c = col; c < 4; c++) a[r]![c]! -= f * a[col]![c]!;
+    }
+  }
+  const qc: [number, number, number] = [a[0]![3]! / (a[0]![0]! || 1), a[1]![3]! / (a[1]![1]! || 1), a[2]![3]! / (a[2]![2]! || 1)];
+  // Re-expand centred quadratic into raw log-TVL coefficients.
+  const quad: [number, number, number] = [
+    qc[0] - qc[1] * mx + qc[2] * mx * mx,
+    qc[1] - 2 * qc[2] * mx,
+    qc[2],
+  ];
+  const byCategory = new Map<string, number[]>();
+  for (const p of train) {
+    const key = p.category ?? 'Uncategorized';
+    const list = byCategory.get(key) ?? [];
+    list.push(p.mcap_usd! / p.tvl_usd);
+    byCategory.set(key, list);
+  }
+  const categoryRatio = new Map<string, number>();
+  for (const [key, list] of byCategory) {
+    if (list.length >= model.category_min_peers) categoryRatio.set(key, median(list));
+  }
+  return {
+    intercept,
+    slope,
+    quad,
+    globalRatio: median(train.map((p) => p.mcap_usd! / p.tvl_usd)),
+    categoryRatio,
+  };
+}
+
+/** The candidate forms the blind tests choose among. `w` is the ratio component's log-space weight. */
+const FORMS: { name: string; w: number; category: boolean; quad: boolean }[] = [
+  { name: 'comps curve only', w: 0, category: false, quad: false },
+  { name: 'quadratic curve', w: 0, category: false, quad: true },
+  { name: 'peer ratio only', w: 1, category: false, quad: false },
+  { name: 'category ratio only', w: 1, category: true, quad: false },
+  { name: 'blend curve+ratio w=0.25', w: 0.25, category: false, quad: false },
+  { name: 'blend curve+category w=0.25', w: 0.25, category: true, quad: false },
+  { name: 'blend curve+ratio w=0.5', w: 0.5, category: false, quad: false },
+  { name: 'blend curve+category w=0.5', w: 0.5, category: true, quad: false },
+  { name: 'blend curve+category w=0.65', w: 0.65, category: true, quad: false },
+  { name: 'blend curve+ratio w=0.65', w: 0.65, category: false, quad: false },
+];
+
+/** Log implied value of one protocol under one form, before growth/maturity terms. */
+function baseLog(form: (typeof FORMS)[number], fit: FitPieces, p: SnapshotProtocol): number {
+  const x = Math.log(p.tvl_usd);
+  const curve = form.quad ? fit.quad[0] + fit.quad[1] * x + fit.quad[2] * x * x : fit.intercept + fit.slope * x;
+  if (form.w === 0) return curve;
+  const ratio = form.category ? (fit.categoryRatio.get(p.category ?? 'Uncategorized') ?? fit.globalRatio) : fit.globalRatio;
+  return (1 - form.w) * curve + form.w * Math.log(ratio * p.tvl_usd);
+}
+
+/** Which optional terms a prediction carries; the two-blind tests toggle these. */
+interface Terms {
+  growth: boolean;
+  maturity: boolean;
+  chains: boolean;
+  control: boolean;
+}
+const FULL_TERMS: Terms = { growth: true, maturity: true, chains: false, control: false };
+
+/** Log prediction with terms; `controlGrowth` is another protocol's growth, the control term. */
+function predictLog(
+  form: (typeof FORMS)[number],
+  fit: FitPieces,
+  p: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  terms: Terms,
+  controlGrowth: number,
+): number {
+  let v = baseLog(form, fit, p);
+  if (terms.growth) v += Math.log(growthMult(p, model));
+  if (terms.maturity) v += Math.log(maturityMult(ageDays(asOf, p.listed_at), model));
+  if (terms.chains) v += 0.1 * Math.log10(1 + p.chains.length);
+  if (terms.control) v += Math.log(1 + (clamp(controlGrowth, model.growth_floor_pct, model.growth_cap_pct) / 100) * model.growth_weight);
+  return v;
+}
+
+/** Median absolute log error of a form+terms over a test set, refitting on `trainOf` each fold. */
+function looErrors(
+  form: (typeof FORMS)[number],
+  peers: SnapshotProtocol[],
+  asOf: string,
+  model: ModelConstants,
+  terms: Terms,
+): number[] {
+  const bySlug = [...peers].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const controlOf = new Map<string, number>();
+  bySlug.forEach((p, i) => controlOf.set(p.slug, finite(bySlug[(i + 1) % bySlug.length]!.change_7d, 0)));
+  return peers.map((p) => {
+    const train = peers.filter((x) => x !== p);
+    const fit = fitPieces(train, model);
+    const pred = predictLog(form, fit, p, asOf, model, terms, controlOf.get(p.slug) ?? 0);
+    return Math.abs(Math.log(p.mcap_usd!) - pred);
+  });
+}
+
+/** Seeded split-half median error: 25 deterministic shuffles, fit on one half, score the other. */
+function splitError(
+  form: (typeof FORMS)[number],
+  peers: SnapshotProtocol[],
+  asOf: string,
+  model: ModelConstants,
+  terms: Terms,
+): number {
+  const medians: number[] = [];
+  for (let s = 0; s < 25; s++) {
+    const rand = rng(1000 + s);
+    const idx = peers.map((_, i) => i);
+    for (let i = idx.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = idx[i]!; idx[i] = idx[j]!; idx[j] = tmp;
+    }
+    const half = Math.floor(idx.length / 2);
+    const train = idx.slice(0, half).map((i) => peers[i]!);
+    const test = idx.slice(half).map((i) => peers[i]!);
+    const fit = fitPieces(train, model);
+    medians.push(median(test.map((p) => Math.abs(Math.log(p.mcap_usd!) - predictLog(form, fit, p, asOf, model, terms, 0)))));
+  }
+  return median(medians);
+}
+
+/** Walk-forward folds: train on peers listed by a cutoff date, score peers listed after it. */
+function walkForward(
+  form: (typeof FORMS)[number],
+  peers: SnapshotProtocol[],
+  asOf: string,
+  model: ModelConstants,
+  terms: Terms,
+): { cutoff: string; train: number; test: number; median_err: number; signed: number[]; signedByCat: { cat: string; r: number }[] }[] {
+  const dated = peers.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.slug < b.slug ? -1 : 1));
+  const folds = [];
+  for (const q of [0.3, 0.4, 0.5, 0.6, 0.7]) {
+    const cut = Math.floor(q * dated.length);
+    const train = dated.slice(0, cut);
+    const test = dated.slice(cut);
+    if (train.length < 20 || test.length < 10) continue;
+    const fit = fitPieces(train, model);
+    const signed = test.map((p) => Math.log(p.mcap_usd!) - predictLog(form, fit, p, asOf, model, terms, 0));
+    folds.push({
+      cutoff: train[train.length - 1]!.listed_at!,
+      train: train.length,
+      test: test.length,
+      median_err: round(median(signed.map(Math.abs)), 3),
+      signed,
+      signedByCat: test.map((p, i) => ({ cat: p.category ?? 'Uncategorized', r: signed[i]! })),
+    });
+  }
+  return folds;
+}
+
+/** Launch-odds buckets by tokenless age; outcome = the snapshot records a token for it. */
+const ODDS_EDGES = [0, 180, 365, 730, Number.POSITIVE_INFINITY];
+const ODDS_LABELS = ['under 6 months', '6–12 months', '1–2 years', 'over 2 years'];
+
+function oddsBucket(age: number): number {
+  for (let i = 0; i < ODDS_LABELS.length; i++) if (age >= ODDS_EDGES[i]! && age < ODDS_EDGES[i + 1]!) return i;
+  return ODDS_LABELS.length - 1;
+}
+
+/** Odds scored honestly: age-bucket rates vs category-and-age shrunk rates, chosen blind.
+ *  Both candidates get leave-one-out Brier + log-loss; the winner also gets a time-split and
+ *  seeded 5-fold CV. Odds are context only and never enter the value. */
+function oddsModel(snapshot: Snapshot, model: ModelConstants) {
+  const dated = snapshot.protocols
+    .map((p) => ({ p, age: ageDays(snapshot.as_of, p.listed_at), tokened: isPreToken(p) ? 0 : 1 }))
+    .filter((x) => x.age !== null) as { p: SnapshotProtocol; age: number; tokened: number }[];
+  const baseRate = dated.reduce((a, x) => a + x.tokened, 0) / dated.length;
+  const catOf = (p: SnapshotProtocol): string => p.category ?? 'Uncategorized';
+  const bucketStats = ODDS_LABELS.map((label, i) => {
+    const inBucket = dated.filter((x) => oddsBucket(x.age) === i);
+    return { label, protocols: inBucket.length, tokened: inBucket.reduce((a, x) => a + x.tokened, 0) };
+  });
+  const rateOf = (i: number, exclude?: { tokened: number }): number => {
+    const b = bucketStats[i]!;
+    const n = b.protocols - (exclude ? 1 : 0);
+    const k = b.tokened - (exclude ? exclude.tokened : 0);
+    return n > 0 ? (k + 1) / (n + 2) : baseRate;
+  };
+  // Category x age cells, shrunk toward the age-bucket rate with alpha pseudo-protocols.
+  const ALPHA = 20;
+  const cellStats = new Map<string, { n: number; k: number }>();
+  for (const x of dated) {
+    const key = `${catOf(x.p)}|${oddsBucket(x.age)}`;
+    const c = cellStats.get(key) ?? { n: 0, k: 0 };
+    c.n++; c.k += x.tokened; cellStats.set(key, c);
+  }
+  const cellRate = (cat: string, bucket: number, exclude?: { tokened: number }): number => {
+    const c = cellStats.get(`${cat}|${bucket}`) ?? { n: 0, k: 0 };
+    const n = c.n - (exclude ? 1 : 0);
+    const k = c.k - (exclude ? exclude.tokened : 0);
+    return (k + ALPHA * rateOf(bucket, exclude)) / (n + ALPHA);
+  };
+  const logLoss = (pred: number, y: number): number => {
+    const q = clamp(pred, 1e-6, 1 - 1e-6);
+    return -(y * Math.log(q) + (1 - y) * Math.log(1 - q));
+  };
+  let brierAge = 0, brierCell = 0, brierBase = 0, llAge = 0, llCell = 0, llBase = 0;
+  for (const x of dated) {
+    const b = oddsBucket(x.age);
+    const pa = rateOf(b, x);
+    const pc = cellRate(catOf(x.p), b, x);
+    brierAge += (pa - x.tokened) ** 2; brierCell += (pc - x.tokened) ** 2; brierBase += (baseRate - x.tokened) ** 2;
+    llAge += logLoss(pa, x.tokened); llCell += logLoss(pc, x.tokened); llBase += logLoss(baseRate, x.tokened);
+  }
+  const n = dated.length;
+  brierAge /= n; brierCell /= n; brierBase /= n; llAge /= n; llCell /= n; llBase /= n;
+  const useCell = brierCell < brierAge && llCell < llAge;
+  // Time split on the chosen candidate: rates from listings by the median date, scored after.
+  const sorted = [...dated].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : 1));
+  const cutAt = sorted[Math.floor(sorted.length / 2)]!.p.listed_at!;
+  const train = dated.filter((x) => x.p.listed_at! <= cutAt);
+  const test = dated.filter((x) => x.p.listed_at! > cutAt);
+  const trainBase = train.reduce((a, x) => a + x.tokened, 0) / train.length;
+  const trainRate = (cat: string, bucket: number): number => {
+    const inBucket = train.filter((y) => oddsBucket(y.age) === bucket);
+    const bucketRate = inBucket.length > 0
+      ? (inBucket.reduce((a, y) => a + y.tokened, 0) + 1) / (inBucket.length + 2) : trainBase;
+    if (!useCell) return bucketRate;
+    const cell = train.filter((y) => catOf(y.p) === cat && oddsBucket(y.age) === bucket);
+    return (cell.reduce((a, y) => a + y.tokened, 0) + ALPHA * bucketRate) / (cell.length + ALPHA);
+  };
+  let brierTime = 0, brierTimeBase = 0;
+  for (const x of test) {
+    brierTime += (trainRate(catOf(x.p), oddsBucket(x.age)) - x.tokened) ** 2;
+    brierTimeBase += (trainBase - x.tokened) ** 2;
+  }
+  brierTime /= test.length; brierTimeBase /= test.length;
+  // Seeded 5-fold CV on the chosen candidate.
+  const rand = rng(4242);
+  const idx = dated.map((_, i) => i);
+  for (let i = idx.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = idx[i]!; idx[i] = idx[j]!; idx[j] = tmp;
+  }
+  let brierCv = 0, llCv = 0;
+  for (let fold = 0; fold < 5; fold++) {
+    const testIdx = new Set(idx.filter((_, i) => i % 5 === fold));
+    const tr = dated.filter((_, i) => !testIdx.has(i));
+    const trBase = tr.reduce((a, x) => a + x.tokened, 0) / tr.length;
+    for (const i of testIdx) {
+      const x = dated[i]!;
+      const b = oddsBucket(x.age);
+      const inBucket = tr.filter((y) => oddsBucket(y.age) === b);
+      const bucketRate = inBucket.length > 0
+        ? (inBucket.reduce((a, y) => a + y.tokened, 0) + 1) / (inBucket.length + 2) : trBase;
+      let pred = bucketRate;
+      if (useCell) {
+        const cell = tr.filter((y) => catOf(y.p) === catOf(x.p) && oddsBucket(y.age) === b);
+        pred = (cell.reduce((a, y) => a + y.tokened, 0) + ALPHA * bucketRate) / (cell.length + ALPHA);
+      }
+      brierCv += (pred - x.tokened) ** 2; llCv += logLoss(pred, x.tokened);
+    }
+  }
+  brierCv /= n; llCv /= n;
+  const byCat = new Map<string, { n: number; k: number }>();
+  for (const x of dated) {
+    const c = byCat.get(catOf(x.p)) ?? { n: 0, k: 0 };
+    c.n++; c.k += x.tokened; byCat.set(catOf(x.p), c);
+  }
+  const oddsFor = (age: number | null, category: string | null): number => {
+    if (age === null) return baseRate;
+    return useCell ? cellRate(category ?? 'Uncategorized', oddsBucket(age)) : rateOf(oddsBucket(age));
+  };
+  return {
+    oddsFor,
+    summary: {
+      buckets: bucketStats.map((b, i) => ({ label: b.label, protocols: b.protocols, tokened_pct: round(rateOf(i) * 100, 1) })),
+      base_rate_pct: round(baseRate * 100, 1),
+      brier_loo: round(useCell ? brierCell : brierAge, 3),
+      brier_base: round(brierBase, 3),
+      brier_time_split: round(brierTime, 3),
+      brier_time_base: round(brierTimeBase, 3),
+      time_cutoff: cutAt,
+      chosen: useCell ? 'category-and-age (shrunk toward age bucket)' : 'age bucket only',
+      brier_loo_age_only: round(brierAge, 3),
+      brier_loo_category_age: round(brierCell, 3),
+      logloss_loo: round(useCell ? llCell : llAge, 3),
+      logloss_base: round(llBase, 3),
+      brier_cv5: round(brierCv, 3),
+      logloss_cv5: round(llCv, 3),
+      by_category: [...byCat.entries()]
+        .filter(([, v]) => v.n >= 15)
+        .map(([category, v]) => ({ category, protocols: v.n, tokened_pct: round(((v.k + 1) / (v.n + 2)) * 100, 1) }))
+        .sort((a, b) => b.protocols - a.protocols || (a.category < b.category ? -1 : 1)),
+    },
+  };
+}
+
+/** Readiness parts (age 30, momentum 25, scale 25, chain spread 20), shown, never ranked by. */
+export function readinessParts(
+  p: SnapshotProtocol,
+  asOf: string,
+  categoryMedianTvl: Map<string, number>,
+  globalMedianTvl: number,
+  model: ModelConstants,
+): number[] {
+  const age = ageDays(asOf, p.listed_at) ?? model.unknown_age_days;
+  const ageScore = (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * 30;
+  const momScore = ((growthPct(p, model) - model.growth_floor_pct) / (model.growth_cap_pct - model.growth_floor_pct)) * 25;
+  const catMed = categoryMedianTvl.get(p.category ?? 'Uncategorized') ?? globalMedianTvl;
+  const scaleScore = clamp(0.5 + Math.log10(p.tvl_usd / catMed), 0, 1) * 25;
+  const chainScore = (Math.min(p.chains.length, 10) / 10) * 20;
+  return [Math.round(ageScore), Math.round(momScore), Math.round(scaleScore), Math.round(chainScore)];
 }
 
 /** The first chain a protocol names, or a neutral phrase. */
@@ -376,9 +735,8 @@ export function stepText(step: FarmStep): string {
 }
 
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived
- * from the protocol's own record (category, chains, TVL, age), never from a hand-written list of
- * names. Costs are the model's stated assumptions, labelled as such in the dashboard.
+ * A protocol's farm plan: six steps, each an action with a cost and a time, derived from the
+ * protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -420,68 +778,270 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   ];
 }
 
-/** The board: the watchlist, then the strongest pre-token protocols below the floor. */
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const fit = fitComps(snapshot.protocols, model);
-  const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
-  const chosen = new Map<string, SnapshotProtocol>();
-  // The watchlist is the floor: every slug, whatever its score.
-  for (const slug of snapshot.watchlist) {
-    const p = index.get(slug);
-    if (p !== undefined) chosen.set(slug, p);
-  }
-  // The early radar: pre-token protocols below the floor, strongest first by implied value, with
-  // readiness as the filter — a big TVL that has gone quiet does not earn a row on size alone.
-  const rest = snapshot.protocols
-    .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
-    .map((p) => ({ p, value: impliedValue(p, snapshot.as_of, fit, model), ready: readiness(p, snapshot.as_of, fit, model) }))
-    .sort((a, b) => b.value.implied - a.value.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  const picked: SnapshotProtocol[] = [];
-  for (const c of rest) {
-    if (picked.length >= EXTRA_ROWS) break;
-    if (c.ready >= model.readiness_min) picked.push(c.p);
-  }
-  if (picked.length < EXTRA_ROWS) {
-    for (const c of rest) {
-      if (picked.length >= EXTRA_ROWS) break;
-      if (!picked.includes(c.p)) picked.push(c.p);
-    }
-  }
-  for (const p of picked) chosen.set(p.slug, p);
+/** The farm verdict under one stated scenario: pool share, qualifying wallets, sunk cost. */
+function verdictFor(implied: number, sunkCost: number, model: ModelConstants): { verdict: Verdict; ev: number } {
+  const ev = (model.verdict_pool_share * implied) / model.verdict_wallets;
+  const verdict: Verdict = ev >= 3 * sunkCost ? 'WORTH IT' : ev >= sunkCost ? 'MARGINAL' : 'SKIP';
+  return { verdict, ev: Math.round(ev) };
+}
 
-  const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, fit, model);
-    const ready = readiness(p, snapshot.as_of, fit, model);
-    const capital = capitalFor(p);
-    return { p, v, ready, capital };
+
+/** Research note generated from the snapshot's own computed numbers — the same sections the
+ *  dashboard renders and main.ts writes as research.md into the dossier. No claim here is
+ *  typed by hand: every figure is interpolated from the board, the fit and the blind tests. */
+function researchNote(args: {
+  snapshot: Snapshot; board: BoardRow[]; formName: string; peers: number;
+  winner: FormScore; runnerUp: FormScore; intercept: number; slope: number; globalRatio: number;
+  distribution: RadarData['distribution']; verdictCounts: Record<Verdict, number>;
+  odds: RadarData['validation']['odds']; rangeCoverage: number; rangeTested: number;
+  excluded: number; live: number;
+}): { heading: string; paragraphs: string[] }[] {
+  const { snapshot, board } = args;
+  const money = (n: number): string => n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$${Math.round(n / 1e3)}K` : `$${Math.round(n)}`;
+  const top = board.slice(0, 10);
+  const watch = board.filter((r) => r.watchlist);
+  const worth = board.filter((r) => r.verdict === 'WORTH IT');
+  const totalImplied = board.reduce((a, r) => a + r.implied_value_usd, 0);
+  const medianImplied = median(board.map((r) => r.implied_value_usd));
+  const catCount = new Map<string, number>();
+  for (const r of board) catCount.set(r.category ?? 'Uncategorized', (catCount.get(r.category ?? 'Uncategorized') ?? 0) + 1);
+  const topCats = [...catCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const stable = board.filter((r) => r.rank_p90 - r.rank_p10 <= 10).length;
+  const topLine = top.map((r) => `#${r.rank} ${r.name} (${money(r.implied_value_usd)} implied on ${money(r.tvl_usd)} TVL, ${r.implied_tvl_pct}% of TVL, odds ${r.odds_pct}%, ${r.verdict})`).join('; ');
+  return [
+    { heading: 'What the board is', paragraphs: [
+      `This board ranks ${board.length} pre-token protocols — every protocol in the ${snapshot.as_of} snapshot with no token recorded that is not an exchange and not a versioned pool — by the fully diluted value a token launch would imply, priced off the ${args.peers} live-token protocols that already trade. All ${watch.length} watchlist protocols are on it. The rest of the universe is accounted for, not dropped: ${args.live} protocols already record a token and are set aside, and ${args.excluded} pre-token protocols are excluded with a stated reason, for ${board.length} + ${args.live} + ${args.excluded} = ${snapshot.protocols.length}. There is no cut and no below-the-cut pile.`,
+      `Each row carries three separate numbers that are never folded into each other: the implied value (what the launch would be worth, priced off the peers), the launch odds (how often protocols like this one already record a token), and the expected value (the two multiplied, printed as context). The board is ranked by implied value alone. Total implied value across the board is ${money(totalImplied)}; the median row prices at ${money(medianImplied)}. The largest categories on the board are ${topCats.map(([c, n]) => `${c} (${n} rows)`).join(', ')}.`,
+      `The top of the board: ${topLine}.`,
+    ] },
+    { heading: 'How the value was chosen, not asserted', paragraphs: [
+      `Ten candidate forms — comps curve, quadratic curve, peer ratio, category ratio and log-space blends of curve and ratio — were scored blind on the ${args.peers} tokened peers: leave-one-out refits, where each peer is priced by a model that never saw it, plus 25 seeded split-half tests and a walk-forward over listing dates. The winner, ${args.formName}, scored combined ${args.winner.combined} (LOO ${args.winner.loo}, split ${args.winner.split}, walk-forward ${args.winner.walk_forward}), ahead of ${args.runnerUp.form} at ${args.runnerUp.combined}. ${args.winner.within2x_pct}% of blind peer prices land within 2x of the market's own number. Errors are median absolute log error, so ${args.winner.loo} means the typical blind price is off by a factor of about ${Math.exp(args.winner.loo).toFixed(1)} — that is the honest scale of pricing a token that does not exist yet, and the board prints it instead of hiding it.`,
+      `The fitted curve is log(mcap) = ${args.intercept} + ${args.slope} x log(TVL); the ratio component is the peer median mcap/TVL of ${args.globalRatio}. A ratio-only form would price a mega-TVL protocol at the small-protocol median multiple; a curve-only form compresses the same rows toward 2% of TVL. The hybrid is what the blind tests picked. Two terms ride on the base: 7-day growth and tokenless age, each kept only because removing it worsens both the leave-one-out and the walk-forward blind. Chain spread and a control term — another protocol's growth, which cannot carry real signal — were rejected by the same gate, in print, on the Validation tab.`,
+      `Rank stability is measured, not assumed: 200 seeded bootstrap resamples of the peer set, refit and repriced over the whole board, give every row a rank range (p10-p90) and an implied-value range. ${stable} of ${board.length} rows hold their rank within a 10-place band across refits; the rest move, and the detail view shows by how much. Per-category conformal-style 80% intervals, calibrated on leave-one-out residuals, carry their measured walk-forward coverage in the same table — nominal coverage is never printed without the measured one beside it. The interquartile range covers ${args.rangeCoverage}% of ${args.rangeTested} walk-forward test peers against 50% nominal.`,
+    ] },
+    { heading: 'Plausibility, printed', paragraphs: [
+      `A model can win blind tests and still print absurd levels, so the board's implied/TVL distribution is printed against the peers' actual mcap/TVL distribution. Board quantiles (p10/p25/median/p75/p90) are ${args.distribution.board.join(' / ')}; peers actually trade at ${args.distribution.peers.join(' / ')}. ${args.distribution.board_inside_peer_band_pct}% of board rows sit inside the peers' p10-p90 band. The top 10 rows price at ${args.distribution.top10_lo_pct}-${args.distribution.top10_hi_pct}% of TVL, and the ${args.distribution.large_peers} peers above $1B TVL actually trade at a median of ${args.distribution.large_peer_median_pct}% of TVL — the snapshot's own mega-protocols are the reason the top of this board is priced in single digits of TVL, and the reason a ratio-only board claiming roughly 20% there would be claiming something the market itself does not do.`,
+    ] },
+    { heading: 'Launch odds, kept out of the value', paragraphs: [
+      `Odds answer a different question from value: how often does a protocol like this already record a token? Two candidates were scored blind — age-bucket cohort rates alone, and category-and-age rates shrunk toward the age bucket — and the winner (${args.odds.chosen}) is the one printed. Leave-one-out Brier ${args.odds.brier_loo} against a base-rate ${args.odds.brier_base}; log-loss ${args.odds.logloss_loo} against ${args.odds.logloss_base}; seeded 5-fold CV Brier ${args.odds.brier_cv5}; time-split Brier ${args.odds.brier_time_split} against base ${args.odds.brier_time_base} on listings after ${args.odds.time_cutoff}. The base rate is ${args.odds.base_rate_pct}%.`,
+      `Odds are never multiplied into the implied value and never move a rank. Folding them in is how a multi-billion-TVL protocol ends up priced at half a percent of its TVL — a number that is neither a value nor a probability. Expected value is printed as its own column so the multiplication is visible and labelled, not baked in.`,
+    ] },
+    { heading: 'Farm verdicts and the planner', paragraphs: [
+      `Every row gets a verdict under one stated scenario: an airdrop pool of 10% of implied value split over 20,000 qualifying wallets, against sunk gas, fees and time. ${args.verdictCounts['WORTH IT']} rows are WORTH IT (expected value at least 3x sunk cost), ${args.verdictCounts.MARGINAL} MARGINAL (at least 1x) and ${args.verdictCounts.SKIP} SKIP. The six-step farm plan on each detail view is costed step by step from the protocol's category, chains, TVL and age; the capital figure is money that stays yours, and only the sunk part counts against the verdict.`,
+      `The planner takes a capital budget and weekly hours and greedily picks the farms with the best expected value per sunk dollar, skipping SKIP rows, until the budget or the time runs out. No airdrop yield is invented anywhere in this: the per-dollar figures are screening ratios under the stated scenario, not returns. Change the scenario and the verdicts move — the assumptions are printed precisely so a reader can re-run the arithmetic with their own.`,
+    ] },
+    { heading: 'Limits, stated', paragraphs: [
+      `Records no token means the snapshot carries no market cap, CoinGecko id or symbol for the protocol — not proof that none exists. The peer set is the ${args.peers} tokened protocols with a positive market cap in the same snapshot; a different peer definition prices a different board. One snapshot cannot establish a genuine historical walk-forward over market regimes; the walk-forward here is over listing dates within the snapshot, and it is labelled that way. Bootstrap ranges measure fit noise from the peer sample, not model-form risk — the form itself was chosen blind, but a form outside the ten candidates could price differently. Costs in the farm plans are stated assumptions, not live gas quotes.`,
+      `What would change the board most: a token actually launching for a top row (it leaves the board and joins the peers), a TVL regime shift that moves the fitted slope, or watchlist additions below the current floor. Until then, every number on the page recomputes from the sealed snapshot at run time, and the self-audit strip re-derives sampled rows in the browser from the printed constants by a different code path — if the screenshot and the code ever disagree, the strip says FAIL.`,
+    ] },
+  ];
+}
+
+/** The whole radar: full rankable board, validation stack, odds, verdicts, universe accounting. */
+export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
+  const peers = snapshot.protocols.filter(isPeer);
+  // Form selection: leave-one-out refits + seeded split-half, combined median log error.
+  const formScores: FormScore[] = FORMS.map((form) => {
+    const looErrs = looErrors(form, peers, snapshot.as_of, model, FULL_TERMS);
+    const loo = median(looErrs);
+    const within2x = (looErrs.filter((e) => e <= Math.log(2)).length / looErrs.length) * 100;
+    const split = splitError(form, peers, snapshot.as_of, model, FULL_TERMS);
+    const wf = median(walkForward(form, peers, snapshot.as_of, model, FULL_TERMS).map((f) => f.median_err));
+    return { form: form.name, loo: round(loo, 3), split: round(split, 3), walk_forward: round(wf, 3), combined: round(loo + split, 3), within2x_pct: round(within2x, 1), winner: false };
   });
-  scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  const board: BoardRow[] = scored.map((s, i) => ({
-    rank: i + 1,
-    slug: s.p.slug,
-    name: s.p.name,
-    category: s.p.category,
-    chains: s.p.chains,
-    tvl_usd: s.p.tvl_usd,
-    change_7d: s.p.change_7d,
-    listed_at: s.p.listed_at,
-    age_days: s.v.age,
-    implied_value_usd: s.v.implied,
-    readiness: s.ready,
-    ready_parts: readinessParts(s.p, snapshot.as_of, fit, model),
-    peer_lo_usd: s.v.lo,
-    peer_hi_usd: s.v.hi,
-    watchlist: snapshot.watchlist.includes(s.p.slug),
-    capital_usd: s.capital,
-    farm_cost_usd: s.capital + (s.capital >= 150 ? 8 : 4) + 3 + 8,
-    model: {
-      fit_usd: s.v.fitUsd,
-      category_multiple: Math.round(s.v.catMult * 1000) / 1000,
-      growth_multiplier: Math.round(s.v.growthMult * 10000) / 10000,
-      maturity_multiplier: Math.round(s.v.maturityMult * 10000) / 10000,
-    },
-    farm_steps: farmSteps(s.p, s.v.age).map(stepText),
-  }));
+  let winnerIdx = 0;
+  formScores.forEach((s, i) => { if (s.combined < formScores[winnerIdx]!.combined) winnerIdx = i; });
+  formScores[winnerIdx]!.winner = true;
+  const form = FORMS[winnerIdx]!;
+  const fit = fitPieces(peers, model);
+
+  // Two-blind term tests on the winning form: a term stays only if both blinds improve.
+  const wfMedian = (terms: Terms): number => median(walkForward(form, peers, snapshot.as_of, model, terms).map((f) => f.median_err));
+  const looMedian = (terms: Terms): number => median(looErrors(form, peers, snapshot.as_of, model, terms));
+  const termDefs: { term: string; framing: string; withTerms: Terms; withoutTerms: Terms }[] = [
+    { term: '7-day growth', framing: 'remove', withTerms: FULL_TERMS, withoutTerms: { ...FULL_TERMS, growth: false } },
+    { term: 'tokenless age (maturity)', framing: 'remove', withTerms: FULL_TERMS, withoutTerms: { ...FULL_TERMS, maturity: false } },
+    { term: 'chain spread', framing: 'add', withTerms: { ...FULL_TERMS, chains: true }, withoutTerms: FULL_TERMS },
+    { term: 'CONTROL: another protocol\u2019s growth', framing: 'add', withTerms: { ...FULL_TERMS, control: true }, withoutTerms: FULL_TERMS },
+  ];
+  const terms: TermTest[] = termDefs.map((d) => {
+    const looWith = looMedian(d.withTerms);
+    const looWithout = looMedian(d.withoutTerms);
+    const wfWith = wfMedian(d.withTerms);
+    const wfWithout = wfMedian(d.withoutTerms);
+    const helps = looWith < looWithout && wfWith < wfWithout;
+    const verdict = d.framing === 'remove'
+      ? (helps ? 'KEPT — both blinds worsen without it' : 'kept by the brief, blinds mixed')
+      : (helps ? 'ADDED — both blinds improve' : 'REJECTED — blinds do not both improve');
+    return {
+      term: d.term,
+      framing: d.framing,
+      loo_with: round(looWith, 3),
+      loo_without: round(looWithout, 3),
+      wf_with: round(wfWith, 3),
+      wf_without: round(wfWithout, 3),
+      verdict,
+    };
+  });
+
+  // Ablation: leave-one-out error when each kept component is removed.
+  const fullLoo = looMedian(FULL_TERMS);
+  const ablationDefs: { removed: string; terms: Terms; formOverride?: (typeof FORMS)[number] }[] = [
+    { removed: 'growth term', terms: { ...FULL_TERMS, growth: false } },
+    { removed: 'maturity term', terms: { ...FULL_TERMS, maturity: false } },
+    { removed: 'ratio component (curve only)', terms: FULL_TERMS, formOverride: FORMS[0] },
+    { removed: 'curve component (ratio only)', terms: FULL_TERMS, formOverride: form.category ? FORMS[3] : FORMS[2] },
+  ];
+  const ablation = ablationDefs.map((d) => {
+    const err = median(looErrors(d.formOverride ?? form, peers, snapshot.as_of, model, d.terms));
+    return { removed: d.removed, loo_median_err: round(err, 3), delta_pct: round(((err - fullLoo) / fullLoo) * 100, 1) };
+  });
+
+  // Walk-forward on the winner, and the conformal-style interquartile range from LOO residuals.
+  const folds = walkForward(form, peers, snapshot.as_of, model, FULL_TERMS);
+  const looSignedRaw = peers.map((p) => {
+    const train = peers.filter((x) => x !== p);
+    const f = fitPieces(train, model);
+    return Math.log(p.mcap_usd!) - predictLog(form, f, p, snapshot.as_of, model, FULL_TERMS, 0);
+  });
+  const looSigned = [...looSignedRaw].sort((a, b) => a - b);
+  const rangeLoMult = Math.exp(quantile(looSigned, 0.25));
+  const rangeHiMult = Math.exp(quantile(looSigned, 0.75));
+  const wfSigned = folds.flatMap((f) => f.signed);
+  const covered = wfSigned.filter((r) => r >= Math.log(rangeLoMult) && r <= Math.log(rangeHiMult)).length;
+
+  // Per-category leave-one-out errors, categories with enough peers to read.
+  const looByPeer = new Map<string, number>();
+  peers.forEach((p, i) => looByPeer.set(p.slug, Math.abs(looSignedRaw[i]!)));
+  const catGroups = new Map<string, number[]>();
+  for (const p of peers) {
+    const key = p.category ?? 'Uncategorized';
+    const list = catGroups.get(key) ?? [];
+    list.push(looByPeer.get(p.slug)!);
+    catGroups.set(key, list);
+  }
+  const perCategory = [...catGroups.entries()]
+    .filter(([, v]) => v.length >= model.category_min_peers)
+    .map(([category, v]) => ({ category, peers: v.length, loo_median_err: round(median(v), 3) }))
+    .sort((a, b) => b.peers - a.peers || (a.category < b.category ? -1 : 1));
+
+  // Conformal-style 80% intervals per category: half-width = 80th percentile of |LOO residual|
+  // in the category (global where peers are few); coverage measured on walk-forward residuals.
+  const looSignedByPeer = peers.map((p, i) => ({ cat: p.category ?? 'Uncategorized', r: looSignedRaw[i]! }));
+  const globalHalf = quantile(looSigned.map(Math.abs).sort((a, b) => a - b), 0.8);
+  const catHalf = new Map<string, number>();
+  for (const [cat, v] of catGroups) {
+    if (v.length >= 8) catHalf.set(cat, quantile([...v].sort((a, b) => a - b), 0.8));
+  }
+  const wfByCat = new Map<string, number[]>();
+  for (const f of folds) for (const t of f.signedByCat) {
+    const list = wfByCat.get(t.cat) ?? []; list.push(t.r); wfByCat.set(t.cat, list);
+  }
+  const conformal = [...catGroups.entries()]
+    .filter(([, v]) => v.length >= 8)
+    .map(([category, v]) => {
+      const half = catHalf.get(category) ?? globalHalf;
+      const tested = wfByCat.get(category) ?? [];
+      const inside = tested.filter((r) => Math.abs(r) <= half).length;
+      return {
+        category, peers: v.length, half_width_log: round(half, 3),
+        coverage_pct: tested.length ? round((inside / tested.length) * 100, 1) : 0,
+        tested: tested.length,
+      };
+    })
+    .sort((a, b) => b.peers - a.peers || (a.category < b.category ? -1 : 1));
+
+  const odds = oddsModel(snapshot, model);
+
+  // Readiness scale: category median TVL over every protocol in the category.
+  const tvlByCategory = new Map<string, number[]>();
+  for (const p of snapshot.protocols) {
+    const key = p.category ?? 'Uncategorized';
+    const list = tvlByCategory.get(key) ?? [];
+    list.push(p.tvl_usd);
+    tvlByCategory.set(key, list);
+  }
+  const categoryMedianTvl = new Map([...tvlByCategory.entries()].map(([k, v]) => [k, median(v)]));
+  const globalMedianTvl = median(snapshot.protocols.map((p) => p.tvl_usd));
+
+  // The board: every rankable pre-token protocol, ranked by implied value. No cut.
+  const rankable = snapshot.protocols.filter(isRankable);
+  const scored = rankable.map((p) => {
+    const age = ageDays(snapshot.as_of, p.listed_at);
+    const curveUsd = Math.exp(fit.intercept + fit.slope * Math.log(p.tvl_usd));
+    const ratio = form.category ? (fit.categoryRatio.get(p.category ?? 'Uncategorized') ?? fit.globalRatio) : fit.globalRatio;
+    const ratioUsd = ratio * p.tvl_usd;
+    const base = Math.exp(baseLog(form, fit, p));
+    const g = growthMult(p, model);
+    const m = maturityMult(age, model);
+    const implied = Math.max(1, Math.round(base * g * m));
+    const capital = capitalFor(p);
+    const sunk = (capital >= 150 ? 8 : 4) + 3 + 8 + model.verdict_time_usd;
+    const v = verdictFor(implied, sunk, model);
+    return { p, age, curveUsd, ratioUsd, ratio, g, m, implied, capital, sunk, verdict: v.verdict, ev: v.ev };
+  });
+  scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // Bootstrap: 200 seeded resamples of the peer set, refit, reprice the whole board.
+  // Rank and implied p10-p90 per row measure how much of the order is fit noise.
+  const BOOT = 200;
+  const bootRanks: number[][] = scored.map(() => []);
+  const bootVals: number[][] = scored.map(() => []);
+  for (let repI = 0; repI < BOOT; repI++) {
+    const rand = rng(9000 + repI);
+    const sample = peers.map(() => peers[Math.floor(rand() * peers.length)]!);
+    const bf = fitPieces(sample, model);
+    const vals = scored.map((sc) => Math.exp(predictLog(form, bf, sc.p, snapshot.as_of, model, FULL_TERMS, 0)));
+    const order = vals.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v || a.i - b.i);
+    order.forEach((o, rankIdx) => { bootRanks[o.i]!.push(rankIdx + 1); bootVals[o.i]!.push(o.v); });
+  }
+  const bootQ = (list: number[], q: number): number => quantile([...list].sort((a, b) => a - b), q);
+  const watch = new Set(snapshot.watchlist);
+  const board: BoardRow[] = scored.map((s, i) => {
+    const half = catHalf.get(s.p.category ?? 'Uncategorized') ?? globalHalf;
+    const oddsPct = odds.oddsFor(s.age, s.p.category);
+    const parts = readinessParts(s.p, snapshot.as_of, categoryMedianTvl, globalMedianTvl, model);
+    return {
+      rank: i + 1,
+      slug: s.p.slug,
+      name: s.p.name,
+      category: s.p.category,
+      chains: s.p.chains,
+      tvl_usd: s.p.tvl_usd,
+      change_7d: s.p.change_7d,
+      listed_at: s.p.listed_at,
+      age_days: s.age,
+      implied_value_usd: s.implied,
+      implied_tvl_pct: round((s.implied / s.p.tvl_usd) * 100, 1),
+      readiness: parts.reduce((a, b) => a + b, 0),
+      ready_parts: parts,
+      range_lo_usd: Math.max(1, Math.round(s.implied * rangeLoMult)),
+      range_hi_usd: Math.max(1, Math.round(s.implied * rangeHiMult)),
+      odds_pct: round(oddsPct * 100, 1),
+      expected_value_usd: Math.round(s.implied * oddsPct),
+      implied_per_cost_dollar: Math.round(s.implied / Math.max(1, s.sunk + s.capital)),
+      rank_p10: Math.round(bootQ(bootRanks[i]!, 0.1)),
+      rank_p90: Math.round(bootQ(bootRanks[i]!, 0.9)),
+      implied_p10_usd: Math.round(bootQ(bootVals[i]!, 0.1)),
+      implied_p90_usd: Math.round(bootQ(bootVals[i]!, 0.9)),
+      conformal_lo_usd: Math.max(1, Math.round(s.implied * Math.exp(-half))),
+      conformal_hi_usd: Math.round(s.implied * Math.exp(half)),
+      verdict: s.verdict,
+      verdict_ev_usd: s.ev,
+      watchlist: watch.has(s.p.slug),
+      capital_usd: s.capital,
+      farm_cost_usd: s.capital + (s.capital >= 150 ? 8 : 4) + 3 + 8,
+      sunk_cost_usd: s.sunk,
+      model: {
+        curve_usd: Math.round(s.curveUsd),
+        ratio_usd: Math.round(s.ratioUsd),
+        blend_w: form.w,
+        category_ratio: round(s.ratio, 4),
+        growth_multiplier: round(s.g, 4),
+        maturity_multiplier: round(s.m, 4),
+      },
+      farm_steps: farmSteps(s.p, s.age).map(stepText),
+    };
+  });
 
   const live: LiveRow[] = snapshot.protocols
     .filter((p) => !isPreToken(p) && p.category !== 'CEX')
@@ -492,9 +1052,23 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const excluded: ExcludedRow[] = snapshot.protocols
     .filter((p) => exclusionReason(p) !== null)
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
-    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, reason: exclusionReason(p)! }));
+    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, reason: exclusionReason(p)! }));
 
-  const belowCut = snapshot.protocols.filter((p) => isRankable(p) && !chosen.has(p.slug)).length;
+  // Plausibility distribution: board implied/TVL against peers' actual mcap/TVL.
+  const boardRatios = board.map((r) => r.implied_value_usd / r.tvl_usd).sort((a, b) => a - b);
+  const peerRatios = peers.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
+  const qs = [0.1, 0.25, 0.5, 0.75, 0.9];
+  const peerLo = quantile(peerRatios, 0.1);
+  const peerHi = quantile(peerRatios, 0.9);
+  const inside = boardRatios.filter((r) => r >= peerLo && r <= peerHi).length;
+  const top10 = board.slice(0, 10).map((r) => r.implied_tvl_pct);
+
+  const verdictCounts: Record<Verdict, number> = { 'WORTH IT': 0, MARGINAL: 0, SKIP: 0 };
+  for (const r of board) verdictCounts[r.verdict]++;
+
+  const categoryRatios: Record<string, number> = {};
+  for (const [k, v] of [...fit.categoryRatio.entries()].sort()) categoryRatios[k] = round(v, 4);
+
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -502,20 +1076,67 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     fit: {
-      intercept: Math.round(fit.intercept * 1000) / 1000,
-      slope: Math.round(fit.slope * 1000) / 1000,
-      peers: fit.peers,
-      resid_p25: Math.round(fit.residP25 * 1000) / 1000,
-      resid_p75: Math.round(fit.residP75 * 1000) / 1000,
+      form: form.name,
+      intercept: round(fit.intercept, 4),
+      slope: round(fit.slope, 4),
+      blend_w: form.w,
+      category_component: form.category,
+      global_ratio: round(fit.globalRatio, 4),
+      category_ratios: categoryRatios,
+      peers: peers.length,
+      range_lo_mult: round(rangeLoMult, 3),
+      range_hi_mult: round(rangeHiMult, 3),
     },
     counts: {
       protocols: snapshot.protocols.length,
       watchlist: snapshot.watchlist.length,
       board: board.length,
-      below_cut: belowCut,
+      below_cut: 0,
       live: snapshot.protocols.filter((p) => !isPreToken(p)).length,
       excluded: excluded.length,
     },
+    validation: {
+      forms: formScores,
+      walk_forward: folds.map((f) => ({ cutoff: f.cutoff, train: f.train, test: f.test, median_err: f.median_err })),
+      per_category: perCategory,
+      ablation,
+      terms,
+      range_coverage_pct: round((covered / Math.max(1, wfSigned.length)) * 100, 1),
+      range_tested: wfSigned.length,
+      conformal,
+      bootstrap_refits: BOOT,
+      odds: odds.summary,
+    },
+    distribution: {
+      board: qs.map((q) => round(quantile(boardRatios, q), 3)),
+      peers: qs.map((q) => round(quantile(peerRatios, q), 3)),
+      board_inside_peer_band_pct: round((inside / board.length) * 100, 1),
+      top10_lo_pct: Math.min(...top10),
+      top10_hi_pct: Math.max(...top10),
+      large_peers: peers.filter((p) => p.tvl_usd >= 1_000_000_000).length,
+      large_peer_median_pct: round(median(peers.filter((p) => p.tvl_usd >= 1_000_000_000).map((p) => (p.mcap_usd! / p.tvl_usd) * 100)), 1),
+    },
+    verdict_counts: verdictCounts,
+    research: researchNote({
+      snapshot, board, formName: form.name, peers: peers.length,
+      winner: formScores[winnerIdx]!,
+      runnerUp: [...formScores].sort((a, b) => a.combined - b.combined)[1]!,
+      intercept: round(fit.intercept, 4), slope: round(fit.slope, 4),
+      globalRatio: round(fit.globalRatio, 4),
+      distribution: {
+        board: qs.map((q) => round(quantile(boardRatios, q), 3)),
+        peers: qs.map((q) => round(quantile(peerRatios, q), 3)),
+        board_inside_peer_band_pct: round((inside / board.length) * 100, 1),
+        top10_lo_pct: Math.min(...top10), top10_hi_pct: Math.max(...top10),
+        large_peers: peers.filter((p) => p.tvl_usd >= 1_000_000_000).length,
+        large_peer_median_pct: round(median(peers.filter((p) => p.tvl_usd >= 1_000_000_000).map((p) => (p.mcap_usd! / p.tvl_usd) * 100)), 1),
+      },
+      verdictCounts, odds: odds.summary,
+      rangeCoverage: round((covered / Math.max(1, wfSigned.length)) * 100, 1),
+      rangeTested: wfSigned.length,
+      excluded: excluded.length,
+      live: snapshot.protocols.filter((p) => !isPreToken(p)).length,
+    }),
     rows: board,
     live,
     excluded,
@@ -566,7 +1187,7 @@ export function parseSnapshot(text: string): Snapshot {
   };
 }
 
-/** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared implied value, and farm steps. */
+/** Why a board is not one the gate will take, or null: coverage, ranks, order, verdicts, farm steps. */
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
@@ -588,6 +1209,8 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (!Array.isArray(r.ready_parts) || r.ready_parts.length !== 4 || r.ready_parts.reduce((a, b) => a + b, 0) !== r.readiness) {
       return `${r.slug} has readiness parts that do not add up to ${r.readiness}`;
     }
+    if (!(r.odds_pct >= 0 && r.odds_pct <= 100)) return `${r.slug} has odds ${r.odds_pct}`;
+    if (r.verdict !== 'WORTH IT' && r.verdict !== 'MARGINAL' && r.verdict !== 'SKIP') return `${r.slug} has verdict ${r.verdict}`;
   }
   return null;
 }

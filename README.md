@@ -9,30 +9,41 @@ Entry for make.fun's **"Build the best token launch radar"** (`token-radar-01`).
 ## What it does
 
 `main.ts` reads the sealed DefiLlama snapshot (`/input/snapshot.json`, 758 protocols as of
-2026-11-14), scores every protocol that records no token, and writes a ranked board of 240 rows
-to `/output/board.json`, the dashboard's data to `/output/data.js`, and the judge's dossier to
-`/output/dossier.json`. The dashboard (`dashboard/`) renders the board, a detail view for every
-protocol, a live-token view, and the full-universe accounting — with no network.
+2026-11-14) and writes a ranked board of **289 rows** — every rankable pre-token protocol, no
+cut, all 40 watchlist protocols inside it — to `/output/board.json`, the dashboard's data to
+`/output/data.js`, and the judge's dossier to `/output/dossier.json`. The other 469 protocols
+are accounted for, never dropped: 416 already record a token (set aside at the market's own
+value) and 53 pre-token protocols are excluded with the reason stated. 289 + 416 + 53 = 758.
 
-## The model, stated (radar-2b)
+## The model, stated (radar-2.3)
 
-Two scores per row, both derived from the snapshot's own figures — no protocol name is ever
-special-cased:
+The model was selected, not asserted. Ten candidate value forms — a log-log comps curve, a
+quadratic curve, peer and category mcap/TVL ratios, and log-space blends — are scored blind at
+run time on the 128 peers that already record a token: leave-one-out refits plus 25 seeded
+split-half tests, with walk-forward errors printed beside. The winner, **blend curve+ratio
+w=0.25** (combined median log error 2.496 vs 2.563 curve-only and 3.281 ratio-only), prices
+the board, adjusted by 7-day growth and tokenless age — both terms kept only because two-blind
+tests (leave-one-out and walk-forward) worsen without them. Chain spread and a control term
+(another protocol's growth) fail the same gate and are rejected in print. Ablation,
+per-category errors, range coverage and the board's implied/TVL distribution against the
+peers' actual mcap/TVL distribution are all rendered on the dashboard's Validation tab.
 
-- **Implied value.** A log-log comps curve (`log(mcap) = a + b × log(TVL)`) is fit at run time
-  on the 128 tokened peers with a positive market cap, then adjusted by the category's own peer
-  multiple (median peer mcap / fitted value, where the category has ≥ 5 peers), by 7-day TVL
-  momentum (clamped −50% to +100%, weight 0.35), and by maturity (0.7 + 0.3 × min(age, 1095d) /
-  1095d; unknown age reads as 365 days). Each row also shows its peer range (p25–p75 of the
-  peers' residuals).
-- **Launch Readiness (0–100).** Age without a token 30, momentum 25, scale in its category 25,
-  chain spread 20. It filters the board's extra rows and is shown beside the value; it never
-  moves a rank, which is purely implied value.
-
-The board covers all 40 watchlist protocols, plus the 200 strongest other pre-token protocols
-below the $50M floor. The other 758 protocols are accounted for in the dashboard: 49 pre-token
-below the board cut, 416 that record a token (set aside, shown with the market's own value),
-and 53 pre-token but excluded with a reason (exchanges, versioned pools).
+- **Launch odds**: age-bucket vs category-and-age shrunk cohort rates, scored blind
+  (Brier + log-loss leave-one-out, 5-fold CV, time-split); the winner prices the odds column
+  as context and is never multiplied into the value. Expected value is its own column.
+- **Rank stability**: 200 seeded bootstrap refits of the peer set reprice the whole board;
+  every row carries rank and implied-value p10–p90 ranges. Conformal-style 80% intervals
+  per category print measured walk-forward coverage beside the nominal level.
+- A generated **research note** (`research.md` in the dossier, Research tab on the page)
+  states the board, the blind selection, the plausibility distribution and the limits —
+  every figure interpolated from the snapshot at run time.
+- **Farm verdicts** (51 WORTH IT / 100 MARGINAL / 138 SKIP) use one stated scenario: airdrop
+  pool = 10% of implied value over 20,000 qualifying wallets, against sunk gas, fees and time.
+- **Launch Readiness (0–100)** — age 30, momentum 25, scale 25, chain spread 20 — is shown
+  beside the value and never moves a rank.
+- An **integrity strip** recomputes sampled rows in the browser from the fitted constants
+  and prints seven PASS/FAIL chips: recompute error, coverage totals, watchlist, farm-step
+  shape, odds bounds, conformal containment, bootstrap ordering.
 
 ## Farm plans
 

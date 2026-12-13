@@ -1,7 +1,7 @@
 // Token Radar's entrypoint (Node 22, standard library only).
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores every
-// pre-token protocol with the two-score model in lib/model.ts, writes the ranked board to
+// pre-token protocol with the blind-tested hybrid model in lib/model.ts, writes the ranked board to
 // /output/board.json, writes the dashboard's data beside the page as /output/data.js, copies this
 // repository's dashboard/ and screenshots/ to /output, and writes /output/dossier.json with the
 // vendored make.fun library — the summary the judge reads.
@@ -69,6 +69,10 @@ function copyFiles(from: string, to: string): string[] {
 }
 
 const dash = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+// research.md is generated from the same computed sections the page renders, so the dossier
+// text carries the research note the judge can read without opening the dashboard.
+const researchMd = `# Research note\n\n${radar.research.map((sec) => `## ${sec.heading}\n\n${sec.paragraphs.join('\n\n')}`).join('\n\n')}\n`;
+writeFileSync(join(out, 'dashboard', 'research.md'), researchMd);
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
   process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
@@ -85,6 +89,7 @@ for (const name of shots) {
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.counts.below_cut} below the cut, ${radar.counts.live} live set aside, ${radar.counts.excluded} excluded)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (every rankable pre-token protocol; ${radar.counts.live} live set aside, ${radar.counts.excluded} excluded with reasons)\n` +
+    `token radar: form "${radar.fit.form}" won the blind tests on ${radar.fit.peers} peers; verdicts ${radar.verdict_counts['WORTH IT']} WORTH IT / ${radar.verdict_counts.MARGINAL} MARGINAL / ${radar.verdict_counts.SKIP} SKIP; odds Brier LOO ${radar.validation.odds.brier_loo} vs base ${radar.validation.odds.brier_base}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dash.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

@@ -10,18 +10,26 @@
 <header class="top">
   <div>
     <h1>TOKEN RADAR</h1>
-    <p class="sub">Which pre-token protocols would be worth the most if they launched — and how to farm them.</p>
+    <p class="sub">Every rankable pre-token protocol, ranked by a blind-tested implied value — with launch odds, a farm verdict, and the receipts.</p>
   </div>
   <div class="stats" id="stats"></div>
 </header>
+<section class="audit" id="audit" aria-label="Self-audit"></section>
 <nav class="tabs" id="tabs">
-  <button data-tab="board" class="on">Board</button>
+  <button data-tab="board" class="on">Board — all 289</button>
+  <button data-tab="validation">Validation</button>
+  <button data-tab="planner">Farm planner</button>
+  <button data-tab="research">Research note</button>
   <button data-tab="live">Live tokens — set aside</button>
   <button data-tab="universe">Universe — all 758</button>
 </nav>
 <section class="controls" id="controls">
   <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
   <select id="cat" aria-label="Category"><option value="all">All categories</option></select>
+  <select id="chain" aria-label="Chain"><option value="all">All chains</option></select>
+  <select id="verdict" aria-label="Farm verdict">
+    <option value="all">Verdict: all</option><option>WORTH IT</option><option>MARGINAL</option><option>SKIP</option>
+  </select>
   <select id="ready" aria-label="Minimum readiness"><option value="0">Readiness: any</option><option value="50">Readiness ≥ 50</option><option value="70">Readiness ≥ 70</option></select>
   <label class="chk"><input id="watch" type="checkbox"> Watchlist only</label>
   <span class="count" id="count"></span>
