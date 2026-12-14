@@ -32,11 +32,13 @@ per-category errors, range coverage and the board's implied/TVL distribution aga
 peers' actual mcap/TVL distribution are all rendered on the dashboard's Validation tab.
 
 - **Launch odds**: ridge logistic regression over **all 758 protocols** (age, TVL, chains,
-  growth, category — never the mcap/gecko/symbol fields that define the outcome; a missing
+  growth, category, sibling-family token rate — token status of same-family protocols such
+  as aave-*, counted from the training fold only, leave-one-out within it — and chain
+  target-encoding; never the mcap/gecko/symbol fields that define the outcome; a missing
   listing date is a stated feature, not a dropped row), scored seeded 5-fold out-of-fold:
-  **Brier 0.190, AUC 0.783** against base-rate 0.248 and the old age-bucket candidate at
+  **Brier 0.166, AUC 0.834** against base-rate 0.248 and the old age-bucket candidate at
   0.225. Odds price the odds column as context and are never multiplied into the value.
-  Expected value is its own column.
+  Expected value is its own column, conditional on launch.
 - **Rank stability**: 200 seeded bootstrap refits of the peer set reprice the whole board;
   every row carries rank and implied-value p10–p90 ranges. Conformal-style 80% intervals
   per category print measured walk-forward coverage beside the nominal level.

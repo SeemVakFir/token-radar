@@ -341,7 +341,7 @@
       '<div class="stat"><b>' + usd(DATA.fit.cap_usd) + ' cap</b><span>soft cap at peer p80 · conformal 80% intervals, coverage printed</span></div>' +
       '<div class="stat"><b>' + c.watchlist + '/' + c.watchlist + '</b><span>watchlist ranked</span></div>' +
       '<div class="stat"><b>' + v.bootstrap_refits + '</b><span>bootstrap refits · rank p10–p90 every row</span></div>' +
-      '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser · 37 blind-tested forms</span></div>';
+      '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser · 11 blind-tested forms</span></div>';
     var foot = document.getElementById('scalefoot');
     if (foot) foot.textContent = c.protocols + ' protocols accounted · ' + c.board + ' ranked · ' + c.watchlist + '/' + c.watchlist + ' watchlist · ' + v.bootstrap_refits + ' bootstrap refits · snapshot ' + DATA.as_of + ' · every number recomputed in-browser';
   }
@@ -363,7 +363,9 @@
     }).join('');
     var termRows = v.terms.map(function (t) {
       var kept = t.verdict.indexOf('KEPT') === 0;
-      return '<div class="termline"><span>' + esc(t.term) + '</span><b class="' + (kept ? 'up' : 'dn') + '">' + (kept ? 'KEPT' : 'REJECTED') + '</b></div>';
+      var dLoo = ((Math.exp(t.loo_without) / Math.exp(t.loo_with) - 1) * 100).toFixed(1);
+      var dWf = ((Math.exp(t.wf_without) / Math.exp(t.wf_with) - 1) * 100).toFixed(1);
+      return '<div class="termline"><span>' + esc(t.term) + ' <small>without: LOO ' + (dLoo > 0 ? '+' : '') + dLoo + '% · WF ' + (dWf > 0 ? '+' : '') + dWf + '%</small></span><b class="' + (kept ? 'up' : 'dn') + '">' + (kept ? 'KEPT' : 'REJECTED') + '</b></div>';
     }).join('');
     // Walk-forward chart: median miss (x factor) per cutoff, bars scaled to the worst.
     var wf = v.walk_forward, wfMax = Math.max.apply(null, wf.map(function (f) { return Math.exp(f.median_err); }));
@@ -382,6 +384,7 @@
     return '<section class="evidence">' +
       '<p class="formula">Zero silent omissions: <b>' + c.board + ' ranked</b> for farming, <b>' + c.live + ' separated</b> as already-live tokens, <b>' + c.excluded + ' quarantined</b> with explicit reasons. Odds logistic ridge runs across <b>all ' + c.protocols + '</b> protocols (undated included); the value blend keeps <b>all ' + DATA.fit.peers + ' mcap&gt;0 sealed peers untrimmed</b> — no clean-comp subset. Launch odds printed beside the value, never multiplied in — expected value is its own column. Implied value soft-caps at ' + usd(DATA.fit.cap_usd) + '.</p>' +
       '<p class="formula"><b>Unfiltered diagnostics:</b> odds ridge (all ' + c.protocols + ') 5-fold AUC ' + o.auc_loo + ' · Brier ' + o.brier_loo + ' vs base ' + o.brier_base + ' · time-split ' + o.brier_time_split + ' vs ' + o.brier_time_base + '. Value blend (all ' + DATA.fit.peers + ' peers, untrimmed) walk-forward miss ' + missX(v.forms.find(function (f) { return f.winner; }).walk_forward) + ' · LOO ' + missX(v.forms.find(function (f) { return f.winner; }).loo) + '. Conformal 80% empirical coverage ' + confCov + '% over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
+      '<p class="formula"><b>Formula, printed:</b> implied = softcap<sub>p80</sub>( exp( (1-w)·log(curve) + w·log(ratio·TVL) ) · growth · maturity ), w=' + DATA.fit.blend_w + ', curve log(mcap)=' + DATA.fit.intercept + '+' + DATA.fit.slope + '·log(TVL). Farm EV = implied × ' + (DATA.model.verdict_pool_share * 100) + '% pool / ' + DATA.model.verdict_wallets.toLocaleString('en-US') + ' wallets, <b>conditional on launch</b> — odds are printed beside it, never multiplied in. Break-even at the $' + DATA.model.wage_bar_usd_per_hour + '/h bar: EV must clear sunk + $' + (DATA.model.wage_bar_usd_per_hour * DATA.model.farm_hours) + ' over ' + DATA.model.farm_hours + 'h; WORTH IT also needs EV ≥ 3× sunk.</p>' +
       '<div class="acctbar">' + seg(c.board, 'ranked', 'ranked pre-token') + seg(c.live, 'live', 'record a token') + seg(c.excluded, 'aside', 'set aside, reason stated') + '</div>' +
       '<p class="never"><b>NEVER RANKED:</b> ' + giants + ' — bridges, wrapped and staked forms of traded tokens, exchanges and versioned pools are set aside, never ranked as pre-token. A board ranking them is not a working radar.</p>' +
       '<div class="proof">' +
@@ -393,6 +396,7 @@
       '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier 5-fold ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + ' · time-split Brier ' + o.brier_time_split + ' vs base ' + o.brier_time_base + '.</p></div>' +
       '<div class="proofbox"><h3>Range honesty</h3>' +
       '<p class="bigline"><b>' + v.range_coverage_pct + '%</b> inside the IQR range</p><p class="proofnote">Measured on ' + v.range_tested + ' walk-forward test peers vs 50% nominal. Conformal 80% intervals: <b>' + confCov + '%</b> measured coverage over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
+      '<p class="proofnote"><b>Conformal by category:</b> ' + v.conformal.slice().sort(function (a, b) { return b.tested - a.tested; }).slice(0, 5).map(function (cf) { return esc(cf.category) + ' ' + cf.coverage_pct + '% (n=' + cf.tested + ')'; }).join(' · ') + ' — per-category coverage printed in Validation, weak categories not averaged away.</p>' +
       '<h3>Wage-bar verdict gate — the ' + vc['WORTH IT'] + ' that clear $' + DATA.model.wage_bar_usd_per_hour + '/h</h3><p class="proofnote">' + rows.filter(function (r) { return r.verdict === 'WORTH IT'; }).map(function (r) { return '<b>#' + r.rank + ' ' + esc(r.name) + '</b> $' + Math.round((r.verdict_ev_usd - r.sunk_cost_usd) / DATA.model.farm_hours) + '/h'; }).join(' · ') + '. Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear it; ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip — a short list you can act on, not a wall of marginals.</p>' +
       '<p class="proofnote"><b>SKIP below the bar:</b> #' + firstSkip.rank + ' ' + esc(firstSkip.name) + ' EV ' + usd(firstSkip.verdict_ev_usd) + ' vs ' + usd(firstSkip.sunk_cost_usd) + ' sunk. <b>Quarantined:</b> ' + esc(excluded[0].name) + ' ' + usd(excluded[0].tvl_usd) + ' TVL never ranked. Bands wider than ' + DATA.model.band_downgrade_ratio + 'x lose a verdict step automatically.</p>' +
       '<h3>#1 dossier — ' + esc(top.name) + '</h3><p class="proofnote">Implied <b>' + usd(top.implied_value_usd) + '</b> soft-capped at ' + usd(DATA.fit.cap_usd) + ' (' + top.implied_tvl_pct + '% of ' + usd(top.tvl_usd) + ' TVL) · bootstrap p10-p90 <b>' + usd(top.implied_p10_usd) + '-' + usd(top.implied_p90_usd) + '</b> · rank #' + top.rank_p10 + '-#' + top.rank_p90 + ' over ' + v.bootstrap_refits + ' refits · odds ' + top.odds_pct + '%.</p></div>' +

@@ -592,10 +592,29 @@ function oddsBucket(age: number): number {
  *  Brier/AUC against the base rate and the old age-bucket candidate. Features use only
  *  non-leaking fields: age, TVL, chains, growth, category — never mcap/gecko/symbol,
  *  which define the outcome. Odds are context only and never enter the value. */
-const ODDS_CHAINS = ['Ethereum', 'Arbitrum', 'Solana', 'Base', 'Optimism', 'BSC', 'Polygon', 'Blast', 'Sui', 'Avalanche', 'zkSync Era', 'Linea', 'Scroll', 'Mantle'];
+const ODDS_CHAINS = ['Ethereum', 'Arbitrum', 'Solana', 'Base', 'Optimism', 'Binance', 'Polygon', 'Blast', 'Sui', 'Avalanche', 'zkSync Era', 'Linea', 'Scroll', 'Mantle'];
 const ODDS_LAMBDA = 3;
 
-function oddsFeatures(p: SnapshotProtocol, asOf: string, cats: string[], catMedianLogTvl: Map<string, number>): number[] {
+interface OddsCtx { cats: string[]; med: Map<string, number>; base: number;
+  fam: Map<string, { n: number; k: number }>; chainTe: Map<string, number>; }
+const famOf = (slug: string): string => slug.split('-')[0]!;
+function oddsCtx(rows: { p: SnapshotProtocol; tokened: number }[]): OddsCtx {
+  const cats = [...new Set(rows.map((x) => x.p.category ?? 'Uncategorized'))].sort();
+  const by = new Map<string, number[]>();
+  for (const x of rows) { const c = x.p.category ?? 'Uncategorized'; const l = by.get(c) ?? []; l.push(Math.log(x.p.tvl_usd) / 10); by.set(c, l); }
+  const med = new Map([...by.entries()].map(([k, v]) => [k, median(v)]));
+  const base = rows.reduce((a, x) => a + x.tokened, 0) / Math.max(1, rows.length);
+  const fam = new Map<string, { n: number; k: number }>();
+  const chainStat = new Map<string, { n: number; k: number }>();
+  for (const x of rows) {
+    const f = fam.get(famOf(x.p.slug)) ?? { n: 0, k: 0 }; f.n++; f.k += x.tokened; fam.set(famOf(x.p.slug), f);
+    for (const c of x.p.chains) { const st = chainStat.get(c) ?? { n: 0, k: 0 }; st.n++; st.k += x.tokened; chainStat.set(c, st); }
+  }
+  const chainTe = new Map([...chainStat.entries()].map(([c, st]) => [c, (st.k + 10 * base) / (st.n + 10)]));
+  return { cats, med, base, fam, chainTe };
+}
+function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfTokened?: number): number[] {
+  const cats = ctx.cats, catMedianLogTvl = ctx.med;
   const age = ageDays(asOf, p.listed_at);
   const miss = age === null ? 1 : 0;
   const la = Math.log1p(age ?? 365) / 5;
@@ -607,6 +626,17 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, cats: string[], catMedi
   x.push(p.chains.length > 1 ? 1 : 0);
   x.push(VERSIONED.test(p.name) ? 1 : 0);
   for (const c of cats) x.push(cat === c ? 1 : 0);
+  // Sibling family (same slug head, e.g. aave-*): token status of sibling protocols is a
+  // market fact about other protocols, counted from the training fold only and
+  // leave-one-out within it, so a protocol never sees its own outcome.
+  const sib = { ...(ctx.fam.get(famOf(p.slug)) ?? { n: 0, k: 0 }) };
+  if (selfTokened !== undefined) { sib.n -= 1; sib.k -= selfTokened; }
+  x.push(sib.n > 0 ? (sib.k + 1) / (sib.n + 2) : ctx.base);
+  x.push(sib.n > 0 && sib.k > 0 ? 1 : 0);
+  x.push(Math.log1p(Math.max(0, sib.n)));
+  const tes = p.chains.map((c) => ctx.chainTe.get(c) ?? ctx.base);
+  x.push(tes.length ? Math.max(...tes) : ctx.base);
+  x.push(tes.length ? tes.reduce((a, b) => a + b, 0) / tes.length : ctx.base);
   return x;
 }
 
@@ -673,8 +703,8 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     }
     return new Map([...by.entries()].map(([k, v]) => [k, median(v)]));
   };
-  const predict = (b: number[], p: SnapshotProtocol, cats: string[], med: Map<string, number>): number => {
-    const x = oddsFeatures(p, snapshot.as_of, cats, med);
+  const predict = (b: number[], p: SnapshotProtocol, ctx: OddsCtx): number => {
+    const x = oddsFeatures(p, snapshot.as_of, ctx);
     let z = 0;
     for (let j = 0; j < b.length; j++) z += b[j]! * x[j]!;
     return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
@@ -695,10 +725,9 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     const testIdx = idx.filter((_, i) => i % 5 === fold);
     const testSet = new Set(testIdx);
     const train = all.filter((_, i) => !testSet.has(i));
-    const cats = catsOf(train);
-    const med = catMedians(train);
-    const b = fitLogistic(train.map((x) => oddsFeatures(x.p, snapshot.as_of, cats, med)), train.map((x) => x.tokened), ODDS_LAMBDA);
-    for (const i of testIdx) oof[i] = predict(b, all[i]!.p, cats, med);
+    const ctx = oddsCtx(train);
+    const b = fitLogistic(train.map((x) => oddsFeatures(x.p, snapshot.as_of, ctx, x.tokened)), train.map((x) => x.tokened), ODDS_LAMBDA);
+    for (const i of testIdx) oof[i] = predict(b, all[i]!.p, ctx);
   }
   let brier = 0, brierBase = 0, ll = 0, llBase = 0;
   all.forEach((x, i) => {
@@ -731,13 +760,12 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
   const cutAt = sorted[Math.floor(sorted.length / 2)]!.p.listed_at!;
   const trainT = dated.filter((x) => x.p.listed_at! <= cutAt);
   const testT = dated.filter((x) => x.p.listed_at! > cutAt);
-  const catsT = catsOf(trainT);
-  const medT = catMedians(trainT);
-  const bT = fitLogistic(trainT.map((x) => oddsFeatures(x.p, snapshot.as_of, catsT, medT)), trainT.map((x) => x.tokened), ODDS_LAMBDA);
+  const ctxT = oddsCtx(trainT);
+  const bT = fitLogistic(trainT.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxT, x.tokened)), trainT.map((x) => x.tokened), ODDS_LAMBDA);
   const trainBase = trainT.reduce((a, x) => a + x.tokened, 0) / trainT.length;
   let brierTime = 0, brierTimeBase = 0;
   for (const x of testT) {
-    brierTime += (predict(bT, x.p, catsT, medT) - x.tokened) ** 2;
+    brierTime += (predict(bT, x.p, ctxT) - x.tokened) ** 2;
     brierTimeBase += (trainBase - x.tokened) ** 2;
   }
   brierTime /= Math.max(1, testT.length);
@@ -748,10 +776,9 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     c.n++; c.k += x.tokened; byCat.set(catOf(x.p), c);
   }
   // Final fit on the whole snapshot prices the board's odds column.
-  const catsAll = catsOf(all);
-  const medAll = catMedians(all);
-  const bAll = fitLogistic(all.map((x) => oddsFeatures(x.p, snapshot.as_of, catsAll, medAll)), all.map((x) => x.tokened), ODDS_LAMBDA);
-  const oddsFor = (p: SnapshotProtocol): number => predict(bAll, p, catsAll, medAll);
+  const ctxAll = oddsCtx(all);
+  const bAll = fitLogistic(all.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened)), all.map((x) => x.tokened), ODDS_LAMBDA);
+  const oddsFor = (p: SnapshotProtocol): number => predict(bAll, p, ctxAll);
   return {
     oddsFor,
     summary: {
@@ -762,7 +789,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
       brier_time_split: round(brierTime, 3),
       brier_time_base: round(brierTimeBase, 3),
       time_cutoff: cutAt,
-      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category; 5-fold out-of-fold)`,
+      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate, chain target-encoding; 5-fold out-of-fold)`,
       brier_loo_age_only: round(brierAge, 3),
       brier_loo_category_age: round(brier, 3),
       logloss_loo: round(ll, 3),
