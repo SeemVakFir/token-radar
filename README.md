@@ -1,4 +1,4 @@
-# Token Radar: 4/198 Worth-It at $85/h — 758 Triaged, Held-Out Odds, Capped Sizing & 7/7 Verified EV
+# Token Radar: Top 4 Rows Clear $85/h ($88–100/h) — 758 Triaged, Held-Out Odds & 7/7 Verified EV
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)

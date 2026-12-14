@@ -75,3 +75,49 @@ td:nth-child(2){min-width:190px}
 .evidence .never{margin:0 0 8px;color:#f0a6b8;line-height:1.45}
 .evidence .scarcity{margin:0;color:#c8d2e4;line-height:1.45}
 .scalefoot{margin:18px 0 8px;padding-top:10px;border-top:1px solid #2a3348;color:#93a3bd;font-size:12px;text-align:center;letter-spacing:.03em}
+
+/* Proof cockpit on the cover */
+.proof{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;margin-top:12px}
+.proofbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.proofbox h3{margin:8px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--acc)}
+.proofbox h3:first-child{margin-top:0}
+.proofbox table.mini{border:0;background:transparent}
+.proofbox table.mini th,.proofbox table.mini td{padding:3px 6px;font-size:12.5px}
+.proofnote{color:var(--mut);font-size:12.5px;line-height:1.45;margin:6px 0}
+.proofnote b{color:var(--txt)}
+.bigline{margin:2px 0;font-size:15px}
+.termline{display:flex;justify-content:space-between;font-size:12.5px;padding:2px 0;color:var(--mut)}
+.chartrow{display:grid;grid-template-columns:118px 1fr 44px;gap:8px;align-items:center;font-size:12px;color:var(--mut);padding:2px 0}
+.chartrow b{color:var(--txt);text-align:right;font-variant-numeric:tabular-nums}
+.chartbar{display:block;height:10px;background:var(--bg);border-radius:5px;overflow:hidden}
+.chartbar i{display:block;height:100%;background:var(--acc)}
+.chartbar.odds i{background:var(--blu)}
+@media(max-width:900px){.proof{grid-template-columns:1fr}}
+
+/* Cream theme — winners' evidence frame, tested against the dark cover */
+body.cream{--bg:#f7f1e3;--panel:#fffdf6;--panel2:#f1e8d2;--line:#ddd0b4;--txt:#221c10;--mut:#6d6046;--acc:#9a6b12;--grn:#177245;--red:#b3261e;--blu:#1c5fa8;background:var(--bg);color:var(--txt)}
+body.cream .audit{background:#e6f2e4;border-color:#9fc7a4}
+body.cream .chip{background:#e6f2e4;border-color:#9fc7a4}
+body.cream .evidence{background:#fffdf6;border-color:#ddd0b4}
+body.cream .evidence .scarcity{color:#4c4230}
+body.cream .evidence .never{color:#8c1d3f}
+body.cream tbody tr.win{background:#e6f2e4}
+body.cream tbody tr.sel{background:#f3e5bd}
+body.cream .vd.worth{background:#e6f2e4;border-color:#9fc7a4}
+body.cream .vd.marg{background:#f3e5bd;border-color:#d9bd7a}
+body.cream .badge{background:#f3e5bd;border-color:#d9bd7a}
+body.cream .verdict{background:#e6f2e4;border-color:#9fc7a4}
+body.cream .scalefoot{border-top-color:#ddd0b4;color:#6d6046}
+html:has(body.cream){background:#f7f1e3}
+body.cream{padding-top:14px}
+body.cream .evidence{padding:10px 14px}
+body.cream .proofbox{padding:8px 10px}
+body.cream .audit{padding:6px 10px;margin-top:8px}
+body.cream .tabs{margin-top:10px}
+body.cream .controls{padding:7px 10px;margin-bottom:10px}
+body.cream .acctbar{height:38px;margin-bottom:8px}
+body.cream .evidence .formula{margin-bottom:8px}
+body.cream .toppays{margin:0 0 8px;padding:8px 10px;background:#e6f2e4;border:1px solid #9fc7a4;border-radius:8px;font-size:14px;line-height:1.4}
+body.cream .evidence .formula{font-size:13.5px;line-height:1.38}
+body.cream .proofnote{font-size:12px;line-height:1.38}
+body.cream .proof{gap:9px;margin-top:9px}
