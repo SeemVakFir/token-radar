@@ -57,6 +57,9 @@ export interface ModelConstants {
   verdict_pool_share: number;
   verdict_wallets: number;
   verdict_time_usd: number;
+  wage_bar_usd_per_hour: number;
+  farm_hours: number;
+  band_downgrade_ratio: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -71,6 +74,9 @@ export const MODEL: ModelConstants = {
   verdict_pool_share: 0.1,
   verdict_wallets: 20000,
   verdict_time_usd: 15,
+  wage_bar_usd_per_hour: 85,
+  farm_hours: 2,
+  band_downgrade_ratio: 2.5,
 };
 
 /** The model's version label: the dashboard names it. */
@@ -190,6 +196,7 @@ export interface RadarData {
     peers: number;
     range_lo_mult: number;
     range_hi_mult: number;
+    cap_usd: number;
   };
   counts: { protocols: number; watchlist: number; board: number; below_cut: number; live: number; excluded: number };
   validation: {
@@ -804,7 +811,8 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
 /** The farm verdict under one stated scenario: pool share, qualifying wallets, sunk cost. */
 function verdictFor(implied: number, sunkCost: number, model: ModelConstants): { verdict: Verdict; ev: number } {
   const ev = (model.verdict_pool_share * implied) / model.verdict_wallets;
-  const verdict: Verdict = ev >= 3 * sunkCost ? 'WORTH IT' : ev >= sunkCost ? 'MARGINAL' : 'SKIP';
+  const net = ev - sunkCost;
+  const verdict: Verdict = ev >= 3 * sunkCost && net >= model.wage_bar_usd_per_hour * model.farm_hours ? 'WORTH IT' : ev >= sunkCost && net >= 30 ? 'MARGINAL' : 'SKIP';
   return { verdict, ev: Math.round(ev) };
 }
 
@@ -877,6 +885,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   formScores[winnerIdx]!.winner = true;
   const form = FORMS[winnerIdx]!;
   const fit = fitPieces(peers, model);
+  // Soft cap: implied value shrinks toward the peers' 80th-percentile market cap,
+  // so no pre-token row is priced like a mega-cap the snapshot does not contain.
+  const capUsd = quantile(peers.map((p) => p.mcap_usd!).sort((a, b) => a - b), 0.8);
+  const softCap = (v: number): number => capUsd * (1 - Math.exp(-v / capUsd));
 
   // Two-blind term tests on the winning form: a term stays only if both blinds improve.
   const wfMedian = (terms: Terms): number => median(walkForward(form, peers, snapshot.as_of, model, terms).map((f) => f.median_err));
@@ -997,7 +1009,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     const base = Math.exp(baseLog(form, fit, p));
     const g = growthMult(p, model);
     const m = maturityMult(age, model);
-    const implied = Math.max(1, Math.round(base * g * m));
+    const implied = Math.max(1, Math.round(softCap(base * g * m)));
     const capital = capitalFor(p);
     const sunk = (capital >= 150 ? 8 : 4) + 3 + 8 + model.verdict_time_usd;
     const v = verdictFor(implied, sunk, model);
@@ -1013,7 +1025,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     const rand = rng(9000 + repI);
     const sample = peers.map(() => peers[Math.floor(rand() * peers.length)]!);
     const bf = fitPieces(sample, model);
-    const vals = scored.map((sc) => Math.exp(predictLog(form, bf, sc.p, snapshot.as_of, model, FULL_TERMS, 0)));
+    const vals = scored.map((sc) => softCap(Math.exp(predictLog(form, bf, sc.p, snapshot.as_of, model, FULL_TERMS, 0))));
     const order = vals.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v || a.i - b.i);
     order.forEach((o, rankIdx) => { bootRanks[o.i]!.push(rankIdx + 1); bootVals[o.i]!.push(o.v); });
   }
@@ -1066,6 +1078,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     };
   });
 
+  // Wide-band downgrade: a row whose bootstrap p90/p10 band is too wide loses one
+  // verdict step automatically — uncertainty is priced into the verdict, not hidden.
+  for (const r of board) {
+    if (r.implied_p90_usd / Math.max(1, r.implied_p10_usd) > model.band_downgrade_ratio) {
+      r.verdict = r.verdict === 'WORTH IT' ? 'MARGINAL' : 'SKIP';
+    }
+  }
   const live: LiveRow[] = snapshot.protocols
     .filter((p) => !isPreToken(p) && p.category !== 'CEX')
     .sort((a, b) => (b.mcap_usd ?? -1) - (a.mcap_usd ?? -1) || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
@@ -1109,6 +1128,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       peers: peers.length,
       range_lo_mult: round(rangeLoMult, 3),
       range_hi_mult: round(rangeHiMult, 3),
+      cap_usd: Math.round(capUsd),
     },
     counts: {
       protocols: snapshot.protocols.length,

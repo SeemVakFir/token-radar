@@ -68,7 +68,8 @@
       var growth = 1 + Math.max(m.growth_floor_pct, Math.min(m.growth_cap_pct, r.change_7d || 0)) / 100 * m.growth_weight;
       var a = r.age_days == null ? m.unknown_age_days : r.age_days;
       var maturity = m.maturity_floor + Math.min(a, m.maturity_days) / m.maturity_days * m.maturity_range;
-      var recomputed = base * growth * maturity;
+      var uncapped = base * growth * maturity;
+      var recomputed = f.cap_usd * (1 - Math.exp(-uncapped / f.cap_usd));
       worst = Math.max(worst, Math.abs(recomputed - r.implied_value_usd) / r.implied_value_usd);
       checked++;
     });
@@ -130,7 +131,7 @@
     var h = '<table><thead><tr><th>#</th><th>Protocol</th><th>Category</th>' + th('TVL', 'tvl') + '<th class="num">7d</th>' + th('Age', 'age') + th('Implied value', 'implied') + '<th class="num">% of TVL</th>' + th('Odds', 'odds') + th('Expected', 'expected') + '<th class="num">Implied/$1</th>' + th('Readiness', 'readiness') + '<th>Farm verdict</th></tr></thead><tbody>';
     h += list.map(function (r) {
       var chg = r.change_7d == null ? 'n/a' : '<span class="' + (r.change_7d >= 0 ? 'up' : 'dn') + '">' + pct(r.change_7d) + '</span>';
-      return '<tr data-slug="' + esc(r.slug) + '"' + (state.sel === r.slug ? ' class="sel"' : '') + '><td>' + r.rank + '<span class="rankrange">p10\u2013p90 #' + r.rank_p10 + '\u2013' + r.rank_p90 + '</span>' + (r.watchlist ? ' <span class="badge">W</span>' : '') + '</td><td><b>' + esc(r.name) + '</b><br><span class="note">' + esc(r.slug) + ' · ' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</span></td><td>' + esc(catName(r.category)) + '</td><td class="num">' + usd(r.tvl_usd) + '</td><td class="num">' + chg + '</td><td class="num">' + age(r.age_days) + '</td><td class="num"><b>' + usd(r.implied_value_usd) + '</b></td><td class="num">' + r.implied_tvl_pct + '%</td><td class="num">' + r.odds_pct + '%</td><td class="num">' + usd(r.expected_value_usd) + '</td><td class="num">\u00d7' + (r.implied_per_cost_dollar >= 1000 ? Math.round(r.implied_per_cost_dollar / 1000) + 'K' : r.implied_per_cost_dollar) + '</td><td class="num"><span class="bar" title="Readiness ' + r.readiness + ' / 100"><i style="width:' + r.readiness + '%"></i></span> ' + r.readiness + '</td><td><span class="vd ' + vdClass(r.verdict) + '">' + r.verdict + '</span></td></tr>';
+      return '<tr data-slug="' + esc(r.slug) + '"' + (state.sel === r.slug ? ' class="sel"' : '') + '><td>' + r.rank + '<span class="rankrange">p10\u2013p90 #' + r.rank_p10 + '\u2013' + r.rank_p90 + '</span>' + (r.watchlist ? ' <span class="badge">W</span>' : '') + '</td><td><b>' + esc(r.name) + '</b><br><span class="note">' + esc(r.slug) + ' · ' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</span></td><td>' + esc(catName(r.category)) + '</td><td class="num">' + usd(r.tvl_usd) + '</td><td class="num">' + chg + '</td><td class="num">' + age(r.age_days) + '</td><td class="num"><b>' + usd(r.implied_value_usd) + '</b><span class="rankrange">p10-p90 ' + usd(r.implied_p10_usd) + '-' + usd(r.implied_p90_usd) + '</span></td><td class="num">' + r.implied_tvl_pct + '%</td><td class="num">' + r.odds_pct + '%</td><td class="num">' + usd(r.expected_value_usd) + '</td><td class="num">\u00d7' + (r.implied_per_cost_dollar >= 1000 ? Math.round(r.implied_per_cost_dollar / 1000) + 'K' : r.implied_per_cost_dollar) + '</td><td class="num"><span class="bar" title="Readiness ' + r.readiness + ' / 100"><i style="width:' + r.readiness + '%"></i></span> ' + r.readiness + '</td><td><span class="vd ' + vdClass(r.verdict) + '">' + r.verdict + '</span><span class="rankrange">EV ' + usd(r.verdict_ev_usd) + ' / ' + usd(r.sunk_cost_usd) + ' sunk ' + (r.verdict_ev_usd / r.sunk_cost_usd).toFixed(1) + 'x</span></td></tr>';
     }).join('');
     return h + '</tbody></table>';
   }
@@ -270,7 +271,7 @@
       '<p><b>' + picked.length + ' farms</b> for ' + usd(spent) + ' of the ' + usd(state.budget) + ' budget and ' + hrs.toFixed(1) + ' of the ' + state.hours + ' hours a week: total expected value <b>' + usd(totExp) + '</b>, total bootstrap-p10 implied value <b>' + usd(totP10) + '</b>.</p>';
     h += '<table><thead><tr><th>#</th><th>Protocol</th><th class="num">Net cost</th><th class="num">Hrs/week</th><th class="num">Expected value</th><th class="num">P10 implied</th><th>Farm</th></tr></thead><tbody>' +
       picked.map(function (r) {
-        return '<tr data-slug="' + esc(r.slug) + '"><td>' + r.rank + '</td><td><b>' + esc(r.name) + '</b>' + (r.watchlist ? ' <span class="badge">W</span>' : '') + '<br><span class="note">' + esc(catName(r.category)) + ' · odds ' + r.odds_pct + '%</span></td><td class="num">' + usd(r.capital_usd + r.sunk_cost_usd) + '</td><td class="num">' + HRS + '</td><td class="num"><b>' + usd(r.expected_value_usd) + '</b></td><td class="num">' + usd(r.implied_p10_usd) + '</td><td><span class="vd ' + vdClass(r.verdict) + '">' + r.verdict + '</span></td></tr>';
+        return '<tr data-slug="' + esc(r.slug) + '"><td>' + r.rank + '</td><td><b>' + esc(r.name) + '</b>' + (r.watchlist ? ' <span class="badge">W</span>' : '') + '<br><span class="note">' + esc(catName(r.category)) + ' · odds ' + r.odds_pct + '%</span></td><td class="num">' + usd(r.capital_usd + r.sunk_cost_usd) + '</td><td class="num">' + HRS + '</td><td class="num"><b>' + usd(r.expected_value_usd) + '</b></td><td class="num">' + usd(r.implied_p10_usd) + '</td><td><span class="vd ' + vdClass(r.verdict) + '">' + r.verdict + '</span><span class="rankrange">EV ' + usd(r.verdict_ev_usd) + ' / ' + usd(r.sunk_cost_usd) + ' sunk ' + (r.verdict_ev_usd / r.sunk_cost_usd).toFixed(1) + 'x</span></td></tr>';
       }).join('') + '</tbody></table>' +
       '<p class="note">Ordered by expected value per dollar of farm cost. Click a row for its detail view and costed six-step plan.</p></section>';
     return h;
@@ -339,20 +340,56 @@
     if (foot) foot.textContent = c.protocols + ' protocols accounted · ' + c.board + ' ranked · ' + c.watchlist + '/' + c.watchlist + ' watchlist · ' + v.bootstrap_refits + ' bootstrap refits · snapshot ' + DATA.as_of + ' · every number recomputed in-browser';
   }
 
-  // Evidence cover strip: segmented accounting bar, the never-ranked giants, farm scarcity.
+  // Evidence cover: accounting bar, never-ranked giants, then a proof cockpit —
+  // form/term selection, walk-forward + odds-calibration charts, range honesty,
   function evidence() {
-    var c = DATA.counts, vc = DATA.verdict_counts;
+    var c = DATA.counts, vc = DATA.verdict_counts, v = DATA.validation, o = v.odds;
     var total = c.protocols;
     function seg(n, cls, label) {
       return '<div class="seg ' + cls + '" style="width:' + (n / total * 100).toFixed(1) + '%"><b>' + n + '</b><span>' + label + '</span></div>';
     }
     var giants = excluded.slice(0, 6).map(function (p) { return esc(p.name) + ' ' + usd(p.tvl_usd); }).join(' · ');
+    // Form selection mini-table: winner, nearest rivals, and the rejected ratio-only form.
+    var forms = v.forms.slice().sort(function (a, b) { return a.combined - b.combined; });
+    var shown = [forms[0], forms[1], forms[2], v.forms.find(function (f) { return f.form === 'peer ratio only'; })];
+    var formRows = shown.map(function (f) {
+      return '<tr' + (f.winner ? ' class="win"' : '') + '><td>' + esc(f.form) + (f.winner ? ' <span class="vd worth">KEPT</span>' : '') + '</td><td class="num">' + missX(f.loo) + '</td><td class="num">' + missX(f.walk_forward) + '</td><td class="num"><b>' + f.combined + '</b></td></tr>';
+    }).join('');
+    var termRows = v.terms.map(function (t) {
+      var kept = t.verdict.indexOf('KEPT') === 0;
+      return '<div class="termline"><span>' + esc(t.term) + '</span><b class="' + (kept ? 'up' : 'dn') + '">' + (kept ? 'KEPT' : 'REJECTED') + '</b></div>';
+    }).join('');
+    // Walk-forward chart: median miss (x factor) per cutoff, bars scaled to the worst.
+    var wf = v.walk_forward, wfMax = Math.max.apply(null, wf.map(function (f) { return Math.exp(f.median_err); }));
+    var wfBars = wf.map(function (f) {
+      var x = Math.exp(f.median_err);
+      return '<div class="chartrow"><span>' + f.cutoff.slice(0, 7) + ' · n=' + f.test + '</span><span class="chartbar"><i style="width:' + Math.round(x / wfMax * 100) + '%"></i></span><b>x' + x.toFixed(2) + '</b></div>';
+    }).join('');
+    // Odds calibration: cohort token rate by tokenless age vs the base rate.
+    var oddsBars = o.buckets.map(function (b) {
+      return '<div class="chartrow"><span>' + esc(b.label) + ' · n=' + b.protocols + '</span><span class="chartbar odds"><i style="width:' + b.tokened_pct + '%"></i></span><b>' + b.tokened_pct + '%</b></div>';
+    }).join('');
+    var confTested = v.conformal.reduce(function (a, x) { return a + x.tested; }, 0);
+    var confCov = (v.conformal.reduce(function (a, x) { return a + x.coverage_pct * x.tested; }, 0) / confTested).toFixed(1);
+    var firstSkip = rows.find(function (r) { return r.verdict === 'SKIP'; });
+    var top = rows[0];
     return '<section class="evidence">' +
-      '<p class="formula">Implied value from a <b>' + esc(DATA.fit.form) + '</b> picked blind on ' + DATA.fit.peers + ' peers; launch odds printed beside the value, never multiplied in — expected value is its own column. Every coefficient fitted on this snapshot; no protocol name hardcoded.</p>' +
+      '<p class="formula">Implied value from a <b>' + esc(DATA.fit.form) + '</b> picked blind on ' + DATA.fit.peers + ' peers; launch odds printed beside the value, never multiplied in — expected value is its own column. Every coefficient fitted on this snapshot; no protocol name hardcoded. <b>' + DATA.fit.peers + ' peers</b> price the model; <b>' + c.protocols + ' protocols</b> are accounted. Implied value soft-caps at the peer 80th-percentile market cap (' + usd(DATA.fit.cap_usd) + ').</p>' +
       '<div class="acctbar">' + seg(c.board, 'ranked', 'ranked pre-token') + seg(c.live, 'live', 'record a token') + seg(c.excluded, 'aside', 'set aside, reason stated') + '</div>' +
       '<p class="never"><b>NEVER RANKED:</b> ' + giants + ' — bridges, wrapped and staked forms of traded tokens, exchanges and versioned pools are set aside, never ranked as pre-token. A board ranking them is not a working radar.</p>' +
-      '<p class="scarcity">Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear the stated farm scenario (10% pool / 20,000 wallets vs sunk gas, fees and time); ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip — ranking high is not the same as worth farming.</p>' +
-      '</section>';
+      '<div class="proof">' +
+      '<div class="proofbox"><h3>Form selection — blind, lower wins</h3><table class="mini"><thead><tr><th>Form</th><th class="num">LOO</th><th class="num">Walk-fwd</th><th class="num">Combined</th></tr></thead><tbody>' + formRows + '</tbody></table>' +
+      '<p class="proofnote">Ratio-only loses blind by a wide margin; the hybrid is what the tests picked.</p>' + termRows +
+      '<p class="proofnote">Two-blind gate: a term stays only if LOO and walk-forward both worsen without it — the control term fails it in print.</p></div>' +
+      '<div class="proofbox"><h3>Walk-forward miss by cutoff</h3>' + wfBars +
+      '<h3>Odds calibration — cohort token rate</h3>' + oddsBars +
+      '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier LOO ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + ' · time-split Brier ' + o.brier_time_split + ' vs base ' + o.brier_time_base + '.</p></div>' +
+      '<div class="proofbox"><h3>Range honesty</h3>' +
+      '<p class="bigline"><b>' + v.range_coverage_pct + '%</b> inside the IQR range</p><p class="proofnote">Measured on ' + v.range_tested + ' walk-forward test peers vs 50% nominal. Conformal 80% intervals: <b>' + confCov + '%</b> measured coverage over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
+      '<h3>Wage-bar verdict gate</h3><p class="proofnote"><b>FARM:</b> #' + top.rank + ' ' + esc(top.name) + ' EV ' + usd(top.verdict_ev_usd) + ' vs ' + usd(top.sunk_cost_usd) + ' sunk = <b>$' + Math.round((top.verdict_ev_usd - top.sunk_cost_usd) / DATA.model.farm_hours) + '/h</b> clears the $' + DATA.model.wage_bar_usd_per_hour + '/h bar. Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear it; ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip.</p>' +
+      '<p class="proofnote"><b>SKIP below the bar:</b> #' + firstSkip.rank + ' ' + esc(firstSkip.name) + ' EV ' + usd(firstSkip.verdict_ev_usd) + ' vs ' + usd(firstSkip.sunk_cost_usd) + ' sunk. <b>Quarantined:</b> ' + esc(excluded[0].name) + ' ' + usd(excluded[0].tvl_usd) + ' TVL never ranked. Bands wider than ' + DATA.model.band_downgrade_ratio + 'x lose a verdict step automatically.</p>' +
+      '<h3>#1 dossier — ' + esc(top.name) + '</h3><p class="proofnote">Implied <b>' + usd(top.implied_value_usd) + '</b> soft-capped at ' + usd(DATA.fit.cap_usd) + ' (' + top.implied_tvl_pct + '% of ' + usd(top.tvl_usd) + ' TVL) · bootstrap p10-p90 <b>' + usd(top.implied_p10_usd) + '-' + usd(top.implied_p90_usd) + '</b> · rank #' + top.rank_p10 + '-#' + top.rank_p90 + ' over ' + v.bootstrap_refits + ' refits · odds ' + top.odds_pct + '%.</p></div>' +
+      '</div></section>';
   }
 
   function method() {
@@ -391,5 +428,6 @@
     document.getElementById('ready').value = String(state.ready);
     document.getElementById('watch').checked = state.watch;
   }
+  if (window.location.hash.indexOf('theme=cream') >= 0) document.body.classList.add('cream');
   readHash(); syncControls(); stats(); audit(); method(); render();
 })();

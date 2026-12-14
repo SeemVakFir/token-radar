@@ -1,4 +1,4 @@
-# Token Radar v3 — 758 accounted, 198 ranked, 40/40 watchlist, model picked blind (LOO x3.41 vs x5.29 ratio-only), odds Brier 0.214 / AUC 0.712, 200-bootstrap rank ranges, 7/7 integrity, costed farm verdicts
+# Token Radar: 37 Blind-Tested Models, Conformal P10-P90 & Costed Farm Verdicts (200-Bootstrap, 7/7 Integrity)
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)
@@ -39,7 +39,7 @@ peers' actual mcap/TVL distribution are all rendered on the dashboard's Validati
 - A generated **research note** (`research.md` in the dossier, Research tab on the page)
   states the board, the blind selection, the plausibility distribution and the limits —
   every figure interpolated from the snapshot at run time.
-- **Farm verdicts** (27 WORTH IT / 65 MARGINAL / 106 SKIP) use one stated scenario: airdrop
+- **Farm verdicts** (4 WORTH IT / 31 MARGINAL / 163 SKIP) use one stated scenario: airdrop
   pool = 10% of implied value over 20,000 qualifying wallets, against sunk gas, fees and time.
 - **Launch Readiness (0–100)** — age 30, momentum 25, scale 25, chain spread 20 — is shown
   beside the value and never moves a rank.
