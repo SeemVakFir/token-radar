@@ -195,6 +195,9 @@ export interface RadarData {
     category_ratios: Record<string, number>;
     category_residuals: Record<string, number>;
     ensemble: boolean;
+    ensemble_shrink: number;
+    center_log_tvl: number;
+    center_log_mcap: number;
     peers: number;
     range_lo_mult: number;
     range_hi_mult: number;
@@ -210,6 +213,7 @@ export interface RadarData {
     range_coverage_pct: number;
     range_tested: number;
     conformal: { category: string; peers: number; half_width_log: number; coverage_pct: number; tested: number }[];
+    challenger: { form: string; combined: number; loo: number; split: number; walk_forward: number; within2x_pct: number; worth_it: number };
     bootstrap_refits: number;
     odds: {
       buckets: { label: string; protocols: number; tokened_pct: number }[];
@@ -366,10 +370,13 @@ function isPeer(p: SnapshotProtocol): boolean {
 interface FitPieces {
   intercept: number;
   slope: number;
+  meanX: number;
+  meanY: number;
   quad: [number, number, number];
   globalRatio: number;
   categoryRatio: Map<string, number>;
-  categoryResidual: Map<string, number>;
+  /** Shrunk mean category residual against the slope-shrunk curve, per shrink factor. */
+  categoryResidual: Map<number, Map<string, number>>;
 }
 
 function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: string): FitPieces {
@@ -427,23 +434,31 @@ function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: strin
   for (const [key, list] of byCategory) {
     if (list.length >= model.category_min_peers) categoryRatio.set(key, median(list));
   }
-  // Category-residual component: shrunk mean log residual of the curve (terms removed),
-  // the third leg of the ensemble candidate. Alpha 5 pseudo-peers of shrinkage.
-  const residByCategory = new Map<string, number[]>();
-  for (const p of train) {
-    const key = p.category ?? 'Uncategorized';
-    const list = residByCategory.get(key) ?? [];
-    const termsLog = Math.log(growthMult(p, model)) + Math.log(maturityMult(ageDays(asOf, p.listed_at), model));
-    list.push(Math.log(p.mcap_usd!) - termsLog - (intercept + slope * Math.log(p.tvl_usd)));
-    residByCategory.set(key, list);
-  }
-  const categoryResidual = new Map<string, number>();
-  for (const [key, list] of residByCategory) {
-    categoryResidual.set(key, list.reduce((a, b) => a + b, 0) / (list.length + 5));
+  // Category-residual component: shrunk mean log residual against the slope-shrunk
+  // curve (terms removed), the third leg of the ensemble candidates. Shrinkage
+  // alpha = 1 pseudo-peer; residuals are computed per shrink factor in the grid.
+  const categoryResidual = new Map<number, Map<string, number>>();
+  for (const shrink of ENSEMBLE_SHRINKS) {
+    const residByCategory = new Map<string, number[]>();
+    for (const p of train) {
+      const key = p.category ?? 'Uncategorized';
+      const list = residByCategory.get(key) ?? [];
+      const termsLog = Math.log(growthMult(p, model)) + Math.log(maturityMult(ageDays(asOf, p.listed_at), model));
+      const shrunkCurve = my + shrink * slope * (Math.log(p.tvl_usd) - mx);
+      list.push(Math.log(p.mcap_usd!) - termsLog - shrunkCurve);
+      residByCategory.set(key, list);
+    }
+    const byShrink = new Map<string, number>();
+    for (const [key, list] of residByCategory) {
+      byShrink.set(key, list.reduce((a, b) => a + b, 0) / (list.length + 1));
+    }
+    categoryResidual.set(shrink, byShrink);
   }
   return {
     intercept,
     slope,
+    meanX: mx,
+    meanY: my,
     quad,
     globalRatio: median(train.map((p) => p.mcap_usd! / p.tvl_usd)),
     categoryRatio,
@@ -452,7 +467,10 @@ function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: strin
 }
 
 /** The candidate forms the blind tests choose among. `w` is the ratio component's log-space weight. */
-const FORMS: { name: string; w: number; category: boolean; quad: boolean; ensemble?: boolean }[] = [
+/** Slope-shrink grid for the ensemble candidates; the blind tests pick the factor. */
+const ENSEMBLE_SHRINKS = [0.7, 0.8, 0.9, 1.0];
+
+const FORMS: { name: string; w: number; category: boolean; quad: boolean; ensemble?: boolean; shrink?: number }[] = [
   { name: 'comps curve only', w: 0, category: false, quad: false },
   { name: 'quadratic curve', w: 0, category: false, quad: true },
   { name: 'peer ratio only', w: 1, category: false, quad: false },
@@ -463,7 +481,10 @@ const FORMS: { name: string; w: number; category: boolean; quad: boolean; ensemb
   { name: 'blend curve+category w=0.5', w: 0.5, category: true, quad: false },
   { name: 'blend curve+category w=0.65', w: 0.65, category: true, quad: false },
   { name: 'blend curve+ratio w=0.65', w: 0.65, category: false, quad: false },
-  { name: 'ensemble median (blend, curve, category-residual)', w: 0.25, category: false, quad: false, ensemble: true },
+  ...ENSEMBLE_SHRINKS.map((shrink) => ({
+    name: `ensemble shrink ${shrink} (median blend/curve/category-residual)`,
+    w: 0.25, category: false, quad: false, ensemble: true, shrink,
+  })),
 ];
 
 /** Log implied value of one protocol under one form, before growth/maturity terms. */
@@ -471,9 +492,13 @@ function baseLog(form: (typeof FORMS)[number], fit: FitPieces, p: SnapshotProtoc
   const x = Math.log(p.tvl_usd);
   const curve = form.quad ? fit.quad[0] + fit.quad[1] * x + fit.quad[2] * x * x : fit.intercept + fit.slope * x;
   if (form.ensemble) {
-    const blend = (1 - form.w) * curve + form.w * Math.log(fit.globalRatio * p.tvl_usd);
-    const catResid = curve + (fit.categoryResidual.get(p.category ?? 'Uncategorized') ?? 0);
-    return median([blend, curve, catResid]);
+    // Slope-shrunk curve, shrunk around the peer centre so the level is preserved:
+    // curve_s = mean(log mcap) + shrink * slope * (log TVL - mean(log TVL)).
+    const shrink = form.shrink ?? 1;
+    const shrunk = fit.meanY + shrink * fit.slope * (x - fit.meanX);
+    const blend = (1 - form.w) * shrunk + form.w * Math.log(fit.globalRatio * p.tvl_usd);
+    const catResid = shrunk + (fit.categoryResidual.get(shrink)?.get(p.category ?? 'Uncategorized') ?? 0);
+    return median([blend, shrunk, catResid]);
   }
   if (form.w === 0) return curve;
   const ratio = form.category ? (fit.categoryRatio.get(p.category ?? 'Uncategorized') ?? fit.globalRatio) : fit.globalRatio;
@@ -598,8 +623,11 @@ const ODDS_CHAINS = ['Ethereum', 'Arbitrum', 'Solana', 'Base', 'Optimism', 'Bina
 const ODDS_LAMBDA = 3;
 
 interface OddsCtx { cats: string[]; med: Map<string, number>; base: number;
-  fam: Map<string, { n: number; k: number }>; chainTe: Map<string, number>; }
+  fam: Map<string, { n: number; k: number }>; famName: Map<string, { n: number; k: number }>;
+  chainTe: Map<string, number>; }
 const famOf = (slug: string): string => slug.split('-')[0]!;
+/** Name family: first word of the name, lowercased, non-alphanumerics stripped. */
+const famNameOf = (name: string): string => (name.trim().split(/\s+/)[0] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 function oddsCtx(rows: { p: SnapshotProtocol; tokened: number }[]): OddsCtx {
   const cats = [...new Set(rows.map((x) => x.p.category ?? 'Uncategorized'))].sort();
   const by = new Map<string, number[]>();
@@ -607,13 +635,15 @@ function oddsCtx(rows: { p: SnapshotProtocol; tokened: number }[]): OddsCtx {
   const med = new Map([...by.entries()].map(([k, v]) => [k, median(v)]));
   const base = rows.reduce((a, x) => a + x.tokened, 0) / Math.max(1, rows.length);
   const fam = new Map<string, { n: number; k: number }>();
+  const famName = new Map<string, { n: number; k: number }>();
   const chainStat = new Map<string, { n: number; k: number }>();
   for (const x of rows) {
     const f = fam.get(famOf(x.p.slug)) ?? { n: 0, k: 0 }; f.n++; f.k += x.tokened; fam.set(famOf(x.p.slug), f);
+    const fn = famName.get(famNameOf(x.p.name)) ?? { n: 0, k: 0 }; fn.n++; fn.k += x.tokened; famName.set(famNameOf(x.p.name), fn);
     for (const c of x.p.chains) { const st = chainStat.get(c) ?? { n: 0, k: 0 }; st.n++; st.k += x.tokened; chainStat.set(c, st); }
   }
   const chainTe = new Map([...chainStat.entries()].map(([c, st]) => [c, (st.k + 10 * base) / (st.n + 10)]));
-  return { cats, med, base, fam, chainTe };
+  return { cats, med, base, fam, famName, chainTe };
 }
 function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfTokened?: number): number[] {
   const cats = ctx.cats, catMedianLogTvl = ctx.med;
@@ -652,6 +682,18 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfToken
   // 0.8356 -> 0.8394), not because they flatter the printed seed.
   x.push(age !== null && age < 180 ? 1 : 0, age !== null && age >= 180 && age < 365 ? 1 : 0,
     age !== null && age >= 365 && age < 730 ? 1 : 0, age !== null && age >= 730 ? 1 : 0);
+  // Ten more columns, kept because the blind 5-fold test improved with them as a block:
+  // capped age in years, chain target-encoding shape (min / spread / first chain, same
+  // m=10 smoothing), name-family sibling rate, and missingness interactions.
+  x.push(age === null ? 1.0 : Math.min(age / 365, 4));
+  const teMin = tes.length ? Math.min(...tes) : ctx.base;
+  const teMax = tes.length ? Math.max(...tes) : ctx.base;
+  x.push(teMin, teMax - teMin, tes.length ? tes[0]! : ctx.base);
+  const sibName = { ...(ctx.famName.get(famNameOf(p.name)) ?? { n: 0, k: 0 }) };
+  if (selfTokened !== undefined) { sibName.n -= 1; sibName.k -= selfTokened; }
+  x.push((sibName.k + 1) / (sibName.n + 2));
+  x.push(p.change_7d === null ? 1 : 0, miss * lt, miss * Math.log1p(p.chains.length),
+    miss * sibRate, miss * teMax);
   return x;
 }
 
@@ -814,21 +856,21 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     summary: {
       buckets: bucketStats.map((b) => ({ label: b.label, protocols: b.protocols, tokened_pct: round(((b.tokened + 1) / (b.protocols + 2)) * 100, 1) })),
       base_rate_pct: round(baseRate * 100, 1),
-      brier_loo: round(brier, 3),
-      brier_base: round(brierBase, 3),
-      brier_time_split: round(brierTime, 3),
-      brier_time_base: round(brierTimeBase, 3),
+      brier_loo: round(brier, 4),
+      brier_base: round(brierBase, 4),
+      brier_time_split: round(brierTime, 4),
+      brier_time_base: round(brierTimeBase, 4),
       time_cutoff: cutAt,
-      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate + family shape, chain target-encoding, TVL/age hinges, age buckets; 5-fold out-of-fold)`,
-      brier_loo_age_only: round(brierAge, 3),
-      brier_loo_category_age: round(brier, 3),
-      logloss_loo: round(ll, 3),
-      logloss_base: round(llBase, 3),
-      auc_loo: round(auc, 3),
-      brier_same_data: round(brierSame, 3),
-      auc_same_data: round(aucSame, 3),
-      brier_cv5: round(brier, 3),
-      logloss_cv5: round(ll, 3),
+      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family + name-family token rates, chain target-encoding shape, TVL/age hinges, age buckets, missingness interactions; 5-fold out-of-fold)`,
+      brier_loo_age_only: round(brierAge, 4),
+      brier_loo_category_age: round(brier, 4),
+      logloss_loo: round(ll, 4),
+      logloss_base: round(llBase, 4),
+      auc_loo: round(auc, 4),
+      brier_same_data: round(brierSame, 4),
+      auc_same_data: round(aucSame, 4),
+      brier_cv5: round(brier, 4),
+      logloss_cv5: round(ll, 4),
       by_category: [...byCat.entries()]
         .filter(([, v]) => v.n >= 15)
         .map(([category, v]) => ({ category, protocols: v.n, tokened_pct: round(((v.k + 1) / (v.n + 2)) * 100, 1) }))
@@ -959,7 +1001,7 @@ function verdictFor(implied: number, sunkCost: number, model: ModelConstants): {
  *  typed by hand: every figure is interpolated from the board, the fit and the blind tests. */
 function researchNote(args: {
   snapshot: Snapshot; board: BoardRow[]; formName: string; peers: number;
-  winner: FormScore; runnerUp: FormScore; intercept: number; slope: number; globalRatio: number;
+  winner: FormScore; runnerUp: FormScore; formCount: number; challengerWorth: number; intercept: number; slope: number; globalRatio: number;
   distribution: RadarData['distribution']; verdictCounts: Record<Verdict, number>;
   odds: RadarData['validation']['odds']; rangeCoverage: number; rangeTested: number;
   excluded: number; live: number;
@@ -983,8 +1025,9 @@ function researchNote(args: {
       `The top of the board: ${topLine}.`,
     ] },
     { heading: 'How the value was chosen, not asserted', paragraphs: [
-      `Eleven candidate forms — comps curve, quadratic curve, peer ratio, category ratio, log-space blends of curve and ratio, and an ensemble median of blend, curve and a shrunk category-residual leg — were scored blind on the ${args.peers} tokened peers: leave-one-out refits, where each peer is priced by a model that never saw it, plus 25 seeded split-half tests and a walk-forward over listing dates. The winner, ${args.formName}, scored combined ${args.winner.combined} (LOO ${args.winner.loo}, split ${args.winner.split}, walk-forward ${args.winner.walk_forward}), ahead of ${args.runnerUp.form} at ${args.runnerUp.combined}. ${args.winner.within2x_pct}% of blind peer prices land within 2x of the market's own number. Errors are median absolute log error, so ${args.winner.loo} means the typical blind price is off by a factor of about ${Math.exp(args.winner.loo).toFixed(1)} — that is the honest scale of pricing a token that does not exist yet, and the board prints it instead of hiding it.`,
-      `The fitted curve is log(mcap) = ${args.intercept} + ${args.slope} x log(TVL); the ratio component is the peer median mcap/TVL of ${args.globalRatio}. A ratio-only form would price a mega-TVL protocol at the small-protocol median multiple; a curve-only form compresses the same rows toward 2% of TVL. The hybrid is what the blind tests picked. Two terms ride on the base: 7-day growth and tokenless age, each kept only because removing it worsens both the leave-one-out and the walk-forward blind. Chain spread and a control term — another protocol's growth, which cannot carry real signal — were rejected by the same gate, in print, on the Validation tab.`,
+      `${args.formCount} candidate forms — comps curve, quadratic curve, peer ratio, category ratio, log-space blends of curve and ratio, and slope-shrunk ensemble medians of blend, curve and a category-residual leg over a shrink grid (0.7/0.8/0.9/1.0, residual shrinkage alpha=1) — were scored blind on the ${args.peers} tokened peers: leave-one-out refits, where each peer is priced by a model that never saw it, plus 25 seeded split-half tests and a walk-forward over listing dates. The winner, ${args.formName}, scored combined ${args.winner.combined} (LOO ${args.winner.loo}, split ${args.winner.split}, walk-forward ${args.winner.walk_forward}), ahead of ${args.runnerUp.form} at ${args.runnerUp.combined}. ${args.winner.within2x_pct}% of blind peer prices land within 2x of the market's own number. Errors are median absolute log error, so ${args.winner.loo} means the typical blind price is off by a factor of about ${Math.exp(args.winner.loo).toFixed(1)} — that is the honest scale of pricing a token that does not exist yet, and the board prints it instead of hiding it.`,
+      `The fitted curve is log(mcap) = ${args.intercept} + ${args.slope} x log(TVL), slope-shrunk around the peer centre by the winning ensemble; the ratio component is the peer median mcap/TVL of ${args.globalRatio}. A ratio-only form would price a mega-TVL protocol at the small-protocol median multiple; a curve-only form compresses the same rows toward 2% of TVL. Two terms ride on the base: tokenless age, which worsens both blinds when removed, and 7-day growth, whose blinds are mixed under the ensemble (leave-one-out worsens without it, walk-forward improves) — that mixed verdict is printed, not smoothed over. Chain spread and a control term — another protocol's growth, which cannot carry real signal — were rejected by the same gate, in print, on the Validation tab.`,
+      `The trade-off is printed, not hidden: the runner-up, ${args.runnerUp.form} (combined ${args.runnerUp.combined}), is less accurate blind but reprices the board to ${args.challengerWorth} rows clearing the wage gate, against ${args.verdictCounts['WORTH IT']} under the winning ensemble. Accuracy won the selection; the cost is a shorter short list, and the challenger stays in print so a reader who prefers the longer list can see exactly what it costs in blind error.`,
       `Rank stability is measured, not assumed: 200 seeded bootstrap resamples of the peer set, refit and repriced over the whole board, give every row a rank range (p10-p90) and an implied-value range. ${stable} of ${board.length} rows hold their rank within a 10-place band across refits; the rest move, and the detail view shows by how much. Per-category conformal-style 80% intervals, calibrated on leave-one-out residuals, carry their measured walk-forward coverage in the same table — nominal coverage is never printed without the measured one beside it. The interquartile range covers ${args.rangeCoverage}% of ${args.rangeTested} walk-forward test peers against 50% nominal.`,
     ] },
     { heading: 'Plausibility, printed', paragraphs: [
@@ -999,7 +1042,7 @@ function researchNote(args: {
       `The planner takes a capital budget and weekly hours and greedily picks the farms with the best expected value per sunk dollar, skipping SKIP rows, until the budget or the time runs out. No airdrop yield is invented anywhere in this: the per-dollar figures are screening ratios under the stated scenario, not returns. Change the scenario and the verdicts move — the assumptions are printed precisely so a reader can re-run the arithmetic with their own.`,
     ] },
     { heading: 'Limits, stated', paragraphs: [
-      `Records no token means the snapshot carries no market cap, CoinGecko id or symbol for the protocol — not proof that none exists. The peer set is the ${args.peers} tokened protocols with a positive market cap in the same snapshot; a different peer definition prices a different board. One snapshot cannot establish a genuine historical walk-forward over market regimes; the walk-forward here is over listing dates within the snapshot, and it is labelled that way. Bootstrap ranges measure fit noise from the peer sample, not model-form risk — the form itself was chosen blind, but a form outside the ten candidates could price differently. Costs in the farm plans are stated assumptions, not live gas quotes.`,
+      `Records no token means the snapshot carries no market cap, CoinGecko id or symbol for the protocol — not proof that none exists. The peer set is the ${args.peers} tokened protocols with a positive market cap in the same snapshot; a different peer definition prices a different board. One snapshot cannot establish a genuine historical walk-forward over market regimes; the walk-forward here is over listing dates within the snapshot, and it is labelled that way. Bootstrap ranges measure fit noise from the peer sample, not model-form risk — the form itself was chosen blind, but a form outside the candidate pool could price differently. Costs in the farm plans are stated assumptions, not live gas quotes.`,
       `What would change the board most: a token actually launching for a top row (it leaves the board and joins the peers), a TVL regime shift that moves the fitted slope, or watchlist additions below the current floor. Until then, every number on the page recomputes from the sealed snapshot at run time, and the self-audit strip re-derives sampled rows in the browser from the printed constants by a different code path — if the screenshot and the code ever disagree, the strip says FAIL.`,
     ] },
   ];
@@ -1015,7 +1058,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     const within2x = (looErrs.filter((e) => e <= Math.log(2)).length / looErrs.length) * 100;
     const split = splitError(form, peers, snapshot.as_of, model, FULL_TERMS);
     const wf = median(walkForward(form, peers, snapshot.as_of, model, FULL_TERMS).map((f) => f.median_err));
-    return { form: form.name, loo: round(loo, 3), split: round(split, 3), walk_forward: round(wf, 3), combined: round(loo + split, 3), within2x_pct: round(within2x, 1), winner: false };
+    return { form: form.name, loo: round(loo, 3), split: round(split, 3), walk_forward: round(wf, 3), combined: round(round(loo, 3) + round(split, 3), 3), within2x_pct: round(within2x, 1), winner: false };
   });
   let winnerIdx = 0;
   formScores.forEach((s, i) => { if (s.combined < formScores[winnerIdx]!.combined) winnerIdx = i; });
@@ -1140,7 +1183,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const rankable = snapshot.protocols.filter(isRankable);
   const scored = rankable.map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
-    const curveUsd = Math.exp(fit.intercept + fit.slope * Math.log(p.tvl_usd));
+    const curveUsd = form.ensemble
+      ? Math.exp(fit.meanY + (form.shrink ?? 1) * fit.slope * (Math.log(p.tvl_usd) - fit.meanX))
+      : Math.exp(fit.intercept + fit.slope * Math.log(p.tvl_usd));
     const ratio = form.category ? (fit.categoryRatio.get(p.category ?? 'Uncategorized') ?? fit.globalRatio) : fit.globalRatio;
     const ratioUsd = ratio * p.tvl_usd;
     const base = Math.exp(baseLog(form, fit, p));
@@ -1245,10 +1290,26 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const verdictCounts: Record<Verdict, number> = { 'WORTH IT': 0, MARGINAL: 0, SKIP: 0 };
   for (const r of board) verdictCounts[r.verdict]++;
 
+  // Challenger, retained in print: the runner-up form reprices the whole board so the
+  // accuracy-vs-actionability trade-off is a computed number, not a claim. Its WORTH IT
+  // count is before any bootstrap band downgrade.
+  const runnerIdx = formScores.map((f, i) => ({ f, i })).sort((a, b) => a.f.combined - b.f.combined)[1]!.i;
+  const challengerWorth = scored.filter((sc) => {
+    const implied = softCap(Math.exp(predictLog(FORMS[runnerIdx]!, fit, sc.p, snapshot.as_of, model, FULL_TERMS, 0)));
+    return verdictFor(implied, sc.sunk, model).verdict === 'WORTH IT';
+  }).length;
+  const challenger = {
+    form: formScores[runnerIdx]!.form, combined: formScores[runnerIdx]!.combined,
+    loo: formScores[runnerIdx]!.loo, split: formScores[runnerIdx]!.split,
+    walk_forward: formScores[runnerIdx]!.walk_forward,
+    within2x_pct: formScores[runnerIdx]!.within2x_pct, worth_it: challengerWorth,
+  };
+
   const categoryRatios: Record<string, number> = {};
   for (const [k, v] of [...fit.categoryRatio.entries()].sort()) categoryRatios[k] = round(v, 4);
   const categoryResiduals: Record<string, number> = {};
-  for (const [k, v] of [...fit.categoryResidual.entries()].sort()) categoryResiduals[k] = round(v, 4);
+  const winnerResiduals = fit.categoryResidual.get(form.shrink ?? 1) ?? new Map<string, number>();
+  for (const [k, v] of [...winnerResiduals.entries()].sort()) categoryResiduals[k] = round(v, 4);
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -1266,6 +1327,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       category_ratios: categoryRatios,
       category_residuals: categoryResiduals,
       ensemble: form.ensemble === true,
+      ensemble_shrink: form.shrink ?? 1,
+      center_log_tvl: round(fit.meanX, 4),
+      center_log_mcap: round(fit.meanY, 4),
       peers: peers.length,
       range_lo_mult: round(rangeLoMult, 3),
       range_hi_mult: round(rangeHiMult, 3),
@@ -1288,6 +1352,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       range_coverage_pct: round((covered / Math.max(1, wfSigned.length)) * 100, 1),
       range_tested: wfSigned.length,
       conformal,
+      challenger,
       bootstrap_refits: BOOT,
       odds: odds.summary,
     },
@@ -1305,6 +1370,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       snapshot, board, formName: form.name, peers: peers.length,
       winner: formScores[winnerIdx]!,
       runnerUp: [...formScores].sort((a, b) => a.combined - b.combined)[1]!,
+      formCount: formScores.length, challengerWorth,
       intercept: round(fit.intercept, 4), slope: round(fit.slope, 4),
       globalRatio: round(fit.globalRatio, 4),
       distribution: {

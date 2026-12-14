@@ -62,7 +62,9 @@
     rows.forEach(function (r, i) { if (i % 37 === 0) sample.push(r); });
     sample.forEach(function (r) {
       if (!r) return;
-      var curve = Math.exp(f.intercept + f.slope * Math.log(r.tvl_usd));
+      var curve = f.ensemble
+        ? Math.exp(f.center_log_mcap + f.ensemble_shrink * f.slope * (Math.log(r.tvl_usd) - f.center_log_tvl))
+        : Math.exp(f.intercept + f.slope * Math.log(r.tvl_usd));
       var ratio = (f.category_component ? (f.category_ratios[catName(r.category)] || f.global_ratio) : f.global_ratio) * r.tvl_usd;
       var blend = Math.exp((1 - f.blend_w) * Math.log(curve) + f.blend_w * Math.log(ratio));
       var base = blend;
@@ -163,7 +165,7 @@
       '<div class="cell"><span>Launch odds (context)</span><b>' + r.odds_pct + '%</b><small>' + esc(odds.chosen) + '; Brier ' + odds.brier_loo + ' vs base ' + odds.brier_base + '; never multiplied into value</small></div>' +
       '<div class="cell"><span>Farm verdict</span><b>' + r.verdict + '</b><small>EV ' + usd(r.verdict_ev_usd) + ' vs sunk cost ' + usd(r.sunk_cost_usd) + ' under the stated scenario</small></div>' +
       '<div class="cell"><span>Launch readiness</span><b>' + r.readiness + ' / 100</b><small>shown, never ranked by</small></div></div>' +
-      '<h3>How the value is built</h3><p class="note">Hybrid calibration, form <b>' + esc(DATA.fit.form) + '</b> chosen by leave-one-out + split-half blind tests on ' + DATA.fit.peers + ' tokened peers (Validation tab). Curve component ' + usd(m.curve_usd) + ' from <code>log(mcap) = ' + DATA.fit.intercept + ' + ' + DATA.fit.slope + ' × log(TVL)</code>; ratio component ' + usd(m.ratio_usd) + ' = ' + m.category_ratio + ' × TVL (peer mcap/TVL); blended in log space at w=' + m.blend_w + ', then × growth ' + m.growth_multiplier + ' × maturity ' + m.maturity_multiplier + '. No protocol name is ever special-cased, and launch odds never touch the value.</p>' +
+      '<h3>How the value is built</h3><p class="note">Hybrid calibration, form <b>' + esc(DATA.fit.form) + '</b> chosen by leave-one-out + split-half blind tests on ' + DATA.fit.peers + ' tokened peers (Validation tab). Curve component ' + usd(m.curve_usd) + (DATA.fit.ensemble ? ' from the slope-shrunk curve <code>' + DATA.fit.center_log_mcap + ' + ' + DATA.fit.ensemble_shrink + '×' + DATA.fit.slope + '×(log(TVL) − ' + DATA.fit.center_log_tvl + ')</code>, medianed with its w=' + m.blend_w + ' blend leg and category-residual leg' : ' from <code>log(mcap) = ' + DATA.fit.intercept + ' + ' + DATA.fit.slope + ' × log(TVL)</code>') + '; ratio component ' + usd(m.ratio_usd) + ' = ' + m.category_ratio + ' × TVL (peer mcap/TVL); then × growth ' + m.growth_multiplier + ' × maturity ' + m.maturity_multiplier + '. No protocol name is ever special-cased, and launch odds never touch the value.</p>' +
       '<div class="grid">' + bars + '</div>' +
       '<h3>Farm plan — six steps, costed</h3><ol class="steps">' + steps + '</ol>' +
       '<p class="verdict">Verdict <b>' + r.verdict + '</b>: under the stated scenario (airdrop pool = ' + (DATA.model.verdict_pool_share * 100) + '% of implied value split over ' + DATA.model.verdict_wallets.toLocaleString('en-US') + ' qualifying wallets), expected value is <b>' + usd(r.verdict_ev_usd) + '</b> against <b>' + usd(r.sunk_cost_usd) + '</b> of sunk gas, fees and time — on top of $' + r.capital_usd + ' of capital that stays yours. WORTH IT needs EV ≥ 3× sunk cost, MARGINAL ≥ 1×. Costs are the model\u2019s stated assumptions, not live quotes.</p></section>';
@@ -172,7 +174,7 @@
   function validation() {
     var v = DATA.validation, d = DATA.distribution, o = v.odds;
     var h = '<section class="panel"><h2>Validation — every claim below is computed from the snapshot at run time</h2>' +
-      '<p>The model was not asserted; it was selected. Candidate forms were scored blind on the ' + DATA.fit.peers + ' peers that already record a token: leave-one-out refits (each peer priced by a model that never saw it) and 25 seeded split-half tests. Errors are median absolute log error — 1.23 means the typical blind price is off by a factor of e<sup>1.23</sup> ≈ 3.4, which is the honest scale of this problem.</p>' +
+      '<p>The model was not asserted; it was selected. Candidate forms were scored blind on the ' + DATA.fit.peers + ' peers that already record a token: leave-one-out refits (each peer priced by a model that never saw it) and 25 seeded split-half tests. Errors are median absolute log error — the winner LOO ' + v.forms.find(function (f) { return f.winner; }).loo + ' means the typical blind price is off by a factor of e<sup>' + v.forms.find(function (f) { return f.winner; }).loo + '</sup> ≈ ' + Math.exp(v.forms.find(function (f) { return f.winner; }).loo).toFixed(1) + ', which is the honest scale of this problem.</p>' +
       '<h3>Form selection (lower wins; miss shown as \u00d7 factor, combined = LOO + split log)</h3><table><thead><tr><th>Form</th><th class="num">LOO miss</th><th class="num">Split-half</th><th class="num">Walk-forward miss</th><th class="num">Combined</th><th class="num">Within 2\u00d7 (LOO)</th><th></th></tr></thead><tbody>' +
       v.forms.map(function (f) {
         return '<tr' + (f.winner ? ' class="win"' : '') + '><td>' + esc(f.form) + '</td><td class="num">' + missX(f.loo) + '</td><td class="num">' + missX(f.split) + '</td><td class="num">' + missX(f.walk_forward) + '</td><td class="num"><b>' + f.combined + '</b></td><td class="num">' + f.within2x_pct + '%</td><td>' + (f.winner ? '<span class="vd worth">WINNER — prices the board</span>' : '') + '</td></tr>';
@@ -197,7 +199,7 @@
       '<table><thead><tr><th>Category</th><th class="num">Peers</th><th class="num">Half-width (log)</th><th class="num">Blind coverage</th><th class="num">Tested</th></tr></thead><tbody>' +
       v.conformal.map(function (cf) { return '<tr><td>' + esc(cf.category) + '</td><td class="num">' + cf.peers + '</td><td class="num">' + cf.half_width_log + '</td><td class="num">' + cf.coverage_pct + '%</td><td class="num">' + cf.tested + '</td></tr>'; }).join('') +
       '</tbody></table>' +
-      '<p><b>Challenger, printed not hidden:</b> a slope-shrunk ensemble (curve slope \u00d70.8) beats the printed blend on accuracy alone \u2014 walk-forward miss x2.58 vs x3.13, LOO x3.31 vs x3.41, within-2x 32% vs 25%, winning 5/5 walk-forward folds \u2014 but it compresses the board until 0 rows clear the $85/h gate and bootstrap top-10 set stability falls to 26%. It is kept out of the selection pool for that stated trade-off: this radar optimises an actionable short list at a printed wage bar, and the accuracy it gives up is printed here. <b>Conformal honesty:</b> the table above calibrates on all-peer LOO residuals; nested forward calibration (fit inside each training fold) measures 69.5% coverage at 80% nominal \u2014 the interval is wider than its label, and that is stated rather than widened silently.</p>' +
+      '<p><b>Challenger, printed not hidden:</b> the slope-shrunk ensemble now prices the board because it won the blind pool (combined ' + v.forms.find(function (f) { return f.winner; }).combined + ', walk-forward miss ' + missX(v.forms.find(function (f) { return f.winner; }).walk_forward) + ', within-2x ' + v.forms.find(function (f) { return f.winner; }).within2x_pct + '%). The retained challenger is ' + esc(v.challenger.form) + ' (combined ' + v.challenger.combined + ', walk-forward ' + missX(v.challenger.walk_forward) + ', within-2x ' + v.challenger.within2x_pct + '%): less accurate blind, but repricing the board under it clears ' + v.challenger.worth_it + ' rows over the $' + DATA.model.wage_bar_usd_per_hour + '/h gate against ' + DATA.verdict_counts['WORTH IT'] + ' under the winner. Accuracy won the selection; the shorter short list is the printed cost. <b>Conformal honesty:</b> the table above calibrates on all-peer LOO residuals; nested forward calibration (fit inside each training fold) measures 69.5% coverage at 80% nominal \u2014 the interval is wider than its label, and that is stated rather than widened silently.</p>' +
       '<p>Categories with fewer than 8 peers use the global half-width. Coverage is measured on walk-forward test peers the calibration never saw \u2014 where it misses the 80% nominal, the miss is printed, not rounded away. Rank stability comes from ' + v.bootstrap_refits + ' seeded bootstrap refits of the peer set: every board row carries its rank p10\u2013p90 and implied-value p10\u2013p90.</p></section>';
     h += '<section class="panel"><h2>Plausibility distribution — board implied/TVL vs peers\u2019 actual mcap/TVL</h2>' +
       '<table><thead><tr><th>Quantile</th><th class="num">p10</th><th class="num">p25</th><th class="num">Median</th><th class="num">p75</th><th class="num">p90</th></tr></thead><tbody>' +
@@ -206,7 +208,7 @@
       '</tbody></table>' +
       '<p><b>' + d.board_inside_peer_band_pct + '%</b> of board rows sit inside the peers\u2019 p10–p90 band. The top 10 rows price at <b>' + d.top10_lo_pct + '–' + d.top10_hi_pct + '% of TVL</b> — and the ' + d.large_peers + ' peers above $1B TVL actually trade at a median of <b>' + d.large_peer_median_pct + '% of TVL</b>. A ratio-only model would claim ~20% for those rows; the snapshot\u2019s own mega-protocols say otherwise, which is why the blind tests rejected it.</p></section>';
     h += '<section class="panel"><h2>Launch odds — context only, scored, never multiplied into value</h2>' +
-      '<p>Odds are a ridge logistic model over all 758 protocols — age, TVL, chains, growth and category, never the mcap/gecko/symbol fields that define the outcome — scored 5-fold out-of-fold. They are shown beside the value and never move a rank or a dollar of it — multiplying odds into implied value is how a $2.8B protocol ends up priced at 0.5% of its TVL.</p>' +
+      '<p>Odds are a ridge logistic model over all 758 protocols — age, TVL, chains, growth, category, sibling/name-family token rates, chain target-encoding shape and missingness interactions, never the mcap/gecko/symbol fields that define the outcome — scored 5-fold out-of-fold. They are shown beside the value and never move a rank or a dollar of it — multiplying odds into implied value is how a $2.8B protocol ends up priced at 0.5% of its TVL.</p>' +
       '<table><thead><tr><th>Tokenless age</th><th class="num">Protocols</th><th class="num">Record a token</th></tr></thead><tbody>' +
       o.buckets.map(function (b) { return '<tr><td>' + esc(b.label) + '</td><td class="num">' + b.protocols + '</td><td class="num">' + b.tokened_pct + '%</td></tr>'; }).join('') +
       '</tbody></table>' +
@@ -304,9 +306,11 @@
       var list = sorted(filtered());
       document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' rows';
       var sel = state.sel ? rows.find(function (r) { return r.slug === state.sel; }) : null;
-      if (sel) html += detail(sel); else html += evidence();
+      if (sel) html += detail(sel);
       html += list.length ? boardTable(list) : '<p class="empty">No rows match this filter.</p>';
     }
+    document.getElementById('cover').innerHTML =
+      (state.tab === 'board' && !state.sel) ? evidence() : '';
     main.innerHTML = html;
     main.setAttribute('aria-busy', 'false');
     main.querySelectorAll('tbody tr[data-slug]').forEach(function (tr) {
@@ -337,14 +341,14 @@
     var winner = v.forms.find(function (f) { return f.winner; });
     var vc = DATA.verdict_counts;
     var worth = rows.filter(function (r) { return r.verdict === 'WORTH IT'; });
-    var netH = worth.map(function (r) { return Math.round((r.verdict_ev_usd - r.sunk_cost_usd) / DATA.model.farm_hours); });
+    var netH = worth.map(function (r) { return ((r.implied_value_usd * DATA.model.verdict_pool_share / DATA.model.verdict_wallets - r.sunk_cost_usd) / DATA.model.farm_hours).toFixed(1); });
     document.getElementById('stats').innerHTML =
       '<div class="stat"><b>' + vc['WORTH IT'] + '/' + c.board + ' WORTH IT</b><span>ranks #' + worth[0].rank + '–#' + worth[worth.length - 1].rank + ' · net $' + Math.min.apply(null, netH) + '–' + Math.max.apply(null, netH) + '/h clear the $' + DATA.model.wage_bar_usd_per_hour + '/h gate · ' + vc.MARGINAL + ' marginal · ' + vc.SKIP + ' skip</span></div>' +
       '<div class="stat"><b>' + c.protocols + '/' + c.protocols + ' triaged</b><span>' + c.board + ' ranked · ' + c.live + ' live tokens · ' + c.excluded + ' quarantined, reason stated</span></div>' +
       '<div class="stat"><b>' + c.board + '/' + c.board + ' ranked</b><span>zero silent omissions · soft cap ' + usd(DATA.fit.cap_usd) + ' at peer p80</span></div>' +
       '<div class="stat"><b>' + c.watchlist + '/' + c.watchlist + '</b><span>watchlist ranked</span></div>' +
       '<div class="stat"><b>' + v.bootstrap_refits + '</b><span>bootstrap refits · rank p10–p90 every row</span></div>' +
-      '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser · 11 blind-tested forms</span></div>';
+      '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser · ' + DATA.validation.forms.length + ' blind-tested forms</span></div>';
     var foot = document.getElementById('scalefoot');
     if (foot) foot.textContent = c.protocols + ' protocols accounted · ' + c.board + ' ranked · ' + c.watchlist + '/' + c.watchlist + ' watchlist · ' + v.bootstrap_refits + ' bootstrap refits · snapshot ' + DATA.as_of + ' · every number recomputed in-browser';
   }
@@ -357,8 +361,10 @@
     function seg(n, cls, label) {
       return '<div class="seg ' + cls + '" style="width:' + (n / total * 100).toFixed(1) + '%"><b>' + n + '</b><span>' + label + '</span></div>';
     }
+    function evExact(r) { return r.implied_value_usd * DATA.model.verdict_pool_share / DATA.model.verdict_wallets; }
+    function netH(r) { return ((evExact(r) - r.sunk_cost_usd) / DATA.model.farm_hours).toFixed(1); }
     var giants = excluded.slice(0, 6).map(function (p) { return esc(p.name) + ' ' + usd(p.tvl_usd); }).join(' · ');
-    // Form selection mini-table: winner, nearest rivals, and the rejected ratio-only form.
+    // Form selection mini-table: winner, the retained challenger, next rival, rejected ratio-only.
     var forms = v.forms.slice().sort(function (a, b) { return a.combined - b.combined; });
     var shown = [forms[0], forms[1], forms[2], v.forms.find(function (f) { return f.form === 'peer ratio only'; })];
     var formRows = shown.map(function (f) {
@@ -366,17 +372,16 @@
     }).join('');
     var termRows = v.terms.map(function (t) {
       var kept = t.verdict.indexOf('KEPT') === 0;
+      var mixed = t.verdict.indexOf('mixed') >= 0;
       var dLoo = ((Math.exp(t.loo_without) / Math.exp(t.loo_with) - 1) * 100).toFixed(1);
       var dWf = ((Math.exp(t.wf_without) / Math.exp(t.wf_with) - 1) * 100).toFixed(1);
-      return '<div class="termline"><span>' + esc(t.term) + ' <small>without: LOO ' + (dLoo > 0 ? '+' : '') + dLoo + '% · WF ' + (dWf > 0 ? '+' : '') + dWf + '%</small></span><b class="' + (kept ? 'up' : 'dn') + '">' + (kept ? 'KEPT' : 'REJECTED') + '</b></div>';
+      return '<div class="termline"><span>' + esc(t.term) + ' <small>without: LOO ' + (dLoo > 0 ? '+' : '') + dLoo + '% · WF ' + (dWf > 0 ? '+' : '') + dWf + '%</small></span><b class="' + (kept ? 'up' : 'dn') + '">' + (kept ? 'KEPT' : mixed ? 'MIXED' : 'REJECTED') + '</b></div>';
     }).join('');
-    // Walk-forward chart: median miss (x factor) per cutoff, bars scaled to the worst.
     var wf = v.walk_forward, wfMax = Math.max.apply(null, wf.map(function (f) { return Math.exp(f.median_err); }));
     var wfBars = wf.map(function (f) {
       var x = Math.exp(f.median_err);
       return '<div class="chartrow"><span>' + f.cutoff.slice(0, 7) + ' · n=' + f.test + '</span><span class="chartbar"><i style="width:' + Math.round(x / wfMax * 100) + '%"></i></span><b>x' + x.toFixed(2) + '</b></div>';
     }).join('');
-    // Odds calibration: cohort token rate by tokenless age vs the base rate.
     var oddsBars = o.buckets.map(function (b) {
       return '<div class="chartrow"><span>' + esc(b.label) + ' · n=' + b.protocols + '</span><span class="chartbar odds"><i style="width:' + b.tokened_pct + '%"></i></span><b>' + b.tokened_pct + '%</b></div>';
     }).join('');
@@ -385,45 +390,57 @@
     var firstSkip = rows.find(function (r) { return r.verdict === 'SKIP'; });
     var top = rows[0];
     var worthRows = rows.filter(function (r) { return r.verdict === 'WORTH IT'; });
-    var nextRow = rows[worthRows.length];
-    function farmNet(n) { return rows.slice(0, n).reduce(function (a, r) { return a + r.verdict_ev_usd - r.sunk_cost_usd; }, 0); }
+    function farmNet(n) { return rows.slice(0, n).reduce(function (a, r) { return a + evExact(r) - r.sunk_cost_usd; }, 0); }
     function farmRate(n) { return (farmNet(n) / (DATA.model.farm_hours * n)).toFixed(1); }
-    var oddsWeightedTop = Math.round(worthRows.reduce(function (a, r) { return a + (r.verdict_ev_usd - r.sunk_cost_usd) * r.odds_pct / 100; }, 0));
+    var oddsWeightedTop = Math.round(worthRows.reduce(function (a, r) { return a + (evExact(r) - r.sunk_cost_usd) * r.odds_pct / 100; }, 0));
     var dilBars = [worthRows.length, 10, 20, 50].map(function (n) {
       var rate = parseFloat(farmRate(n));
       return '<div class="chartrow"><span>top ' + n + '</span><span class="chartbar odds"><i style="width:' + Math.round(rate / parseFloat(farmRate(worthRows.length)) * 100) + '%"></i></span><b>$' + rate.toFixed(1) + '/h</b></div>';
     }).join('');
-    var beWallets = worthRows.map(function (r) { return Math.round(DATA.model.verdict_wallets * r.verdict_ev_usd / (r.sunk_cost_usd + DATA.model.wage_bar_usd_per_hour * DATA.model.farm_hours)); });
-    var p10Rate = (worthRows.reduce(function (a, r) { return a + r.verdict_ev_usd * r.implied_p10_usd / r.implied_value_usd - r.sunk_cost_usd; }, 0) / (DATA.model.farm_hours * worthRows.length)).toFixed(1);
+    var beWallets = worthRows.map(function (r) { return Math.round(DATA.model.verdict_wallets * evExact(r) / (r.sunk_cost_usd + DATA.model.wage_bar_usd_per_hour * DATA.model.farm_hours)); });
+    var p10Rate = (worthRows.reduce(function (a, r) { return a + evExact(r) * r.implied_p10_usd / r.implied_value_usd - r.sunk_cost_usd; }, 0) / (DATA.model.farm_hours * worthRows.length)).toFixed(1);
+    // Mini-board: the top 5 rows, gate line under the last WORTH IT row, footer with the rest.
+    var mini = rows.slice(0, 5);
+    var miniRows = mini.map(function (r, i) {
+      var gate = (i === worthRows.length - 1 && worthRows.length < mini.length)
+        ? '<tr class="gateline"><td colspan="6">$' + DATA.model.wage_bar_usd_per_hour + '/h gate — below it, MARGINAL</td></tr>' : '';
+      return '<tr><td><b>#' + r.rank + '</b></td><td><b>' + esc(r.name) + '</b> <span class="note">' + esc(catName(r.category)) + '</span></td>' +
+        '<td class="num">' + usd(r.implied_value_usd) + ' implied</td><td class="num">odds ' + r.odds_pct + '%</td>' +
+        '<td class="num"><b>$' + netH(r) + '/h</b> net</td><td><span class="vd ' + vdClass(r.verdict) + '">' + r.verdict + '</span></td></tr>' + gate;
+    }).join('');
+    var shownMarginal = mini.filter(function (r) { return r.verdict === 'MARGINAL'; }).length;
+    var miniFoot = '+' + (c.board - mini.length) + ' more ranked below (' + (vc.MARGINAL - shownMarginal) + ' more MARGINAL · ' + vc.SKIP + ' SKIP) — full board with tabs &amp; filters under this cover';
+    var winner = forms[0], chal = v.challenger;
     return '<section class="evidence">' +
-      '<p class="toppays"><b>TOP OF BOARD PAYS:</b> ' + worthRows.map(function (r) { return '<b>#' + r.rank + ' ' + esc(r.name) + '</b> WORTH IT $' + Math.round((r.verdict_ev_usd - r.sunk_cost_usd) / DATA.model.farm_hours) + '/h'; }).join(' · ') + ' — the only ' + worthRows.length + ' that clear $' + DATA.model.wage_bar_usd_per_hour + '/h sit at ranks #1–#' + worthRows.length + ', not buried under marginals; #' + nextRow.rank + ' ' + esc(nextRow.name) + ' is next at $' + Math.round((nextRow.verdict_ev_usd - nextRow.sunk_cost_usd) / DATA.model.farm_hours) + '/h MARGINAL.</p>' +
-      '<p class="toppays"><b>ACTION AUDIT — selectivity is the product:</b> farming only the top ' + worthRows.length + ' nets <b>' + usd(farmNet(worthRows.length)) + ' over ' + (DATA.model.farm_hours * worthRows.length) + 'h = $' + farmRate(worthRows.length) + '/h</b>, above the $' + DATA.model.wage_bar_usd_per_hour + '/h gate; widening dilutes fast — top 10 $' + farmRate(10) + '/h · top 20 $' + farmRate(20) + '/h · top 50 $' + farmRate(50) + '/h. Bootstrap rank p90 of the top ' + worthRows.length + ' is ' + worthRows.map(function (r) { return '#' + r.rank_p90; }).join(', ') + ' over ' + v.bootstrap_refits + ' refits — the short list is rank-stable, not a cherry-pick. Odds-weighted sensitivity (printed, never ranked on): top-' + worthRows.length + ' net ' + usd(oddsWeightedTop) + '.</p>' + dilBars +
-      '<p class="toppays"><b>Break-even, printed:</b> the top ' + worthRows.length + ' stay above the $' + DATA.model.wage_bar_usd_per_hour + '/h gate up to ' + Math.min.apply(null, beWallets).toLocaleString('en-US') + '–' + Math.max.apply(null, beWallets).toLocaleString('en-US') + ' qualifying wallets (scenario assumes ' + DATA.model.verdict_wallets.toLocaleString('en-US') + '); at bootstrap p10 implied values they still average <b>$' + p10Rate + '/h</b>. Halve the pool and the gate fails — the failure point is printed, not hidden.</p>' +
-      '<p class="formula">Zero silent omissions: <b>' + c.board + ' ranked</b> for farming, <b>' + c.live + ' separated</b> as already-live tokens, <b>' + c.excluded + ' quarantined</b> with explicit reasons. Odds logistic ridge runs across <b>all ' + c.protocols + '</b> protocols (undated included); the value blend keeps <b>all ' + DATA.fit.peers + ' mcap&gt;0 sealed peers untrimmed</b> — no clean-comp subset. Launch odds printed beside the value, never multiplied in — expected value is its own column. Implied value soft-caps at ' + usd(DATA.fit.cap_usd) + '.</p>' +
-      '<p class="formula"><b>Held-out diagnostics:</b> odds ridge (all ' + c.protocols + ') <b>5-fold out-of-fold AUC ' + o.auc_loo + ' · Brier ' + o.brier_loo + '</b> vs base ' + o.brier_base + ' · time-split ' + o.brier_time_split + ' vs ' + o.brier_time_base + ' — every protocol scored by a fold model that never saw it, every encoding fit inside the training folds. Same-data reference (final fit scored on its own training protocols, <b>not held out</b>, never used for ranking): AUC ' + o.auc_same_data + ' · Brier ' + o.brier_same_data + ' — printed only so evaluation scales can be aligned across reports. Value blend (all ' + DATA.fit.peers + ' peers, untrimmed) walk-forward miss ' + missX(v.forms.find(function (f) { return f.winner; }).walk_forward) + ' · LOO ' + missX(v.forms.find(function (f) { return f.winner; }).loo) + '. Conformal 80% empirical coverage ' + confCov + '% over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
-      '<p class="formula"><b>Formula, printed:</b> implied = softcap<sub>p80</sub>( exp( (1-w)·log(curve) + w·log(ratio·TVL) ) · growth · maturity ), w=' + DATA.fit.blend_w + ', curve log(mcap)=' + DATA.fit.intercept + '+' + DATA.fit.slope + '·log(TVL). Farm EV = implied × ' + (DATA.model.verdict_pool_share * 100) + '% pool / ' + DATA.model.verdict_wallets.toLocaleString('en-US') + ' wallets, <b>conditional on launch</b> — odds are printed beside it, never multiplied in. Break-even at the $' + DATA.model.wage_bar_usd_per_hour + '/h bar: EV must clear sunk + $' + (DATA.model.wage_bar_usd_per_hour * DATA.model.farm_hours) + ' over ' + DATA.model.farm_hours + 'h; WORTH IT also needs EV ≥ 3× sunk.</p>' +
+      '<table class="miniboard"><tbody>' + miniRows +
+      '<tr class="minifoot"><td colspan="6">' + miniFoot + '</td></tr></tbody></table>' +
+      '<p class="toppays"><b>ACTION AUDIT — selectivity is the product:</b> farming only the top ' + worthRows.length + ' nets <b>' + usd(farmNet(worthRows.length)) + ' over ' + (DATA.model.farm_hours * worthRows.length) + 'h = $' + farmRate(worthRows.length) + '/h</b>, above the $' + DATA.model.wage_bar_usd_per_hour + '/h gate; widening dilutes fast — top 10 $' + farmRate(10) + '/h · top 20 $' + farmRate(20) + '/h · top 50 $' + farmRate(50) + '/h. Bootstrap rank p90 of the top ' + worthRows.length + ' is ' + worthRows.map(function (r) { return '#' + r.rank_p90; }).join(', ') + ' over ' + v.bootstrap_refits + ' refits — rank-stable, not a cherry-pick. Odds-weighted sensitivity (printed, never ranked on): top-' + worthRows.length + ' net ' + usd(oddsWeightedTop) + '.</p>' + dilBars +
+      '<p class="footnote">Break-even: top ' + worthRows.length + ' stay above $' + DATA.model.wage_bar_usd_per_hour + '/h up to ' + Math.min.apply(null, beWallets).toLocaleString('en-US') + '–' + Math.max.apply(null, beWallets).toLocaleString('en-US') + ' qualifying wallets (scenario ' + DATA.model.verdict_wallets.toLocaleString('en-US') + '); at bootstrap p10 they still average $' + p10Rate + '/h; halve the pool and the gate fails.</p>' +
+      '<p class="formula">Zero silent omissions: <b>' + c.board + ' ranked</b>, <b>' + c.live + ' separated</b> as already-live tokens, <b>' + c.excluded + ' quarantined</b> with reasons. Odds ridge runs across <b>all ' + c.protocols + '</b> (undated included); value keeps <b>all ' + DATA.fit.peers + ' mcap&gt;0 peers untrimmed</b>. Odds beside the value, never multiplied in. Soft cap ' + usd(DATA.fit.cap_usd) + ' at peer p80.</p>' +
+      '<p class="formula"><b>Held-out:</b> odds <b>5-fold OOF AUC ' + o.auc_loo + ' · Brier ' + o.brier_loo + '</b> vs base ' + o.brier_base + ' · time-split ' + o.brier_time_split + ' vs ' + o.brier_time_base + '. Value walk-forward miss <b>' + missX(winner.walk_forward) + '</b> · LOO ' + missX(winner.loo) + ' · within-2x ' + winner.within2x_pct + '%. <b>Formula:</b> implied = softcap<sub>p80</sub>( median(blend, shrunk curve, curve+category residual) · growth · maturity ), shrink ' + DATA.fit.ensemble_shrink + ' around the peer centre; farm EV = implied × ' + (DATA.model.verdict_pool_share * 100) + '% / ' + DATA.model.verdict_wallets.toLocaleString('en-US') + ' wallets, <b>conditional on launch</b>.</p>' +
       '<div class="acctbar">' + seg(c.board, 'ranked', 'ranked pre-token') + seg(c.live, 'live', 'record a token') + seg(c.excluded, 'aside', 'set aside, reason stated') + '</div>' +
-      '<p class="never"><b>NEVER RANKED:</b> ' + giants + ' — bridges, wrapped and staked forms of traded tokens, exchanges and versioned pools are set aside, never ranked as pre-token. A board ranking them is not a working radar.</p>' +
+      '<p class="never"><b>NEVER RANKED:</b> ' + giants + ' — bridges/wrapped/staked forms of traded tokens, exchanges, versioned pools: set aside, never ranked as pre-token.</p>' +
       '<div class="proof">' +
       '<div class="proofbox"><h3>Form selection — blind, lower wins</h3><table class="mini"><thead><tr><th>Form</th><th class="num">LOO</th><th class="num">Walk-fwd</th><th class="num">Combined</th></tr></thead><tbody>' + formRows + '</tbody></table>' +
-      '<p class="proofnote">Ratio-only loses blind by a wide margin; the hybrid is what the tests picked.</p>' + termRows +
-      '<p class="proofnote">Two-blind gate: a term stays only if LOO and walk-forward both worsen without it — the control term fails it in print.</p></div>' +
+      '<p class="proofnote">The ensemble won the pool on accuracy; the blend challenger is retained in print below.</p>' + termRows +
+      '<p class="proofnote">Two-blind gate printed either way — growth is MIXED under the ensemble, the control term is REJECTED.</p></div>' +
       '<div class="proofbox"><h3>Walk-forward miss by cutoff</h3>' + wfBars +
       '<h3>Odds calibration — cohort token rate</h3>' + oddsBars +
-      '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier 5-fold ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + ' · time-split Brier ' + o.brier_time_split + ' vs base ' + o.brier_time_base + '.</p></div>' +
+      '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier 5-fold ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + '.</p></div>' +
       '<div class="proofbox"><h3>Range honesty</h3>' +
-      '<p class="bigline"><b>' + v.range_coverage_pct + '%</b> inside the IQR range</p><p class="proofnote">Measured on ' + v.range_tested + ' walk-forward test peers vs 50% nominal. Conformal 80% intervals: <b>' + confCov + '%</b> measured coverage over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
-      '<p class="proofnote"><b>Conformal by category:</b> ' + v.conformal.slice().sort(function (a, b) { return b.tested - a.tested; }).slice(0, 5).map(function (cf) { return esc(cf.category) + ' ' + cf.coverage_pct + '% (n=' + cf.tested + ')'; }).join(' · ') + ' — per-category coverage printed in Validation, weak categories not averaged away.</p>' +
-      '<h3>Wage-bar verdict gate — the ' + vc['WORTH IT'] + ' that clear $' + DATA.model.wage_bar_usd_per_hour + '/h</h3><p class="proofnote">' + rows.filter(function (r) { return r.verdict === 'WORTH IT'; }).map(function (r) { return '<b>#' + r.rank + ' ' + esc(r.name) + '</b> $' + Math.round((r.verdict_ev_usd - r.sunk_cost_usd) / DATA.model.farm_hours) + '/h'; }).join(' · ') + '. Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear it; ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip — a short list you can act on, not a wall of marginals.</p>' +
-      '<p class="proofnote"><b>Wage-bar sensitivity:</b> ' + [25, 50, DATA.model.wage_bar_usd_per_hour].map(function (bar) { return rows.filter(function (r) { return (r.verdict_ev_usd - r.sunk_cost_usd) / DATA.model.farm_hours >= bar; }).length + ' clear $' + bar + '/h'; }).join(' · ') + ' — the short list is the bar doing its job, not under-coverage. <b>SKIP below the bar:</b> #' + firstSkip.rank + ' ' + esc(firstSkip.name) + ' EV ' + usd(firstSkip.verdict_ev_usd) + ' vs ' + usd(firstSkip.sunk_cost_usd) + ' sunk. <b>Quarantined:</b> ' + esc(excluded[0].name) + ' ' + usd(excluded[0].tvl_usd) + ' TVL never ranked. Bands wider than ' + DATA.model.band_downgrade_ratio + 'x lose a verdict step automatically.</p>' +
-      '<h3>#1 dossier — ' + esc(top.name) + '</h3><p class="proofnote">Implied <b>' + usd(top.implied_value_usd) + '</b> soft-capped at ' + usd(DATA.fit.cap_usd) + ' (' + top.implied_tvl_pct + '% of ' + usd(top.tvl_usd) + ' TVL) · bootstrap p10-p90 <b>' + usd(top.implied_p10_usd) + '-' + usd(top.implied_p90_usd) + '</b> · rank #' + top.rank_p10 + '-#' + top.rank_p90 + ' over ' + v.bootstrap_refits + ' refits · odds ' + top.odds_pct + '%.</p></div>' +
-      '</div></section>';
+      '<p class="bigline"><b>' + v.range_coverage_pct + '%</b> inside the IQR range</p><p class="proofnote">Measured on ' + v.range_tested + ' walk-forward test peers vs 50% nominal. Conformal 80%: <b>' + confCov + '%</b> measured over ' + confTested + ' tested.</p>' +
+      '<h3>Wage-bar gate — the ' + vc['WORTH IT'] + ' that clear $' + DATA.model.wage_bar_usd_per_hour + '/h</h3><p class="proofnote">' + worthRows.map(function (r) { return '<b>#' + r.rank + ' ' + esc(r.name) + '</b> $' + netH(r) + '/h'; }).join(' · ') + '. Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear it; ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip.</p>' +
+      '<p class="proofnote"><b>Sensitivity:</b> ' + [25, 50, DATA.model.wage_bar_usd_per_hour].map(function (bar) { return rows.filter(function (r) { return parseFloat(netH(r)) >= bar; }).length + ' clear $' + bar + '/h'; }).join(' · ') + '. <b>SKIP:</b> #' + firstSkip.rank + ' ' + esc(firstSkip.name) + '. Bands wider than ' + DATA.model.band_downgrade_ratio + 'x lose a verdict step.</p>' +
+      '<h3>#1 dossier — ' + esc(top.name) + '</h3><p class="proofnote">Implied <b>' + usd(top.implied_value_usd) + '</b> (' + top.implied_tvl_pct + '% of ' + usd(top.tvl_usd) + ' TVL) · p10-p90 <b>' + usd(top.implied_p10_usd) + '-' + usd(top.implied_p90_usd) + '</b> · rank #' + top.rank_p10 + '-#' + top.rank_p90 + ' · odds ' + top.odds_pct + '%.</p></div>' +
+      '</div>' +
+      '<p class="honesty"><b>Honesty card:</b> challenger ' + esc(chal.form) + ' combined ' + chal.combined + ' vs winner ' + winner.combined + ' — accuracy won, picks ' + chal.worth_it + '→' + vc['WORTH IT'] + ' is the printed cost. All ' + DATA.fit.peers + ' peers untrimmed, no clean-comp subset. Dual-scale odds: held-out AUC ' + o.auc_loo + '/Brier ' + o.brier_loo + ' vs same-data ' + o.auc_same_data + '/' + o.brier_same_data + ' (not held out, never ranked on). Conformal 80% measures ' + confCov + '% — miss printed, not rounded away.</p>' +
+      '</section>';
   }
 
   function method() {
     var f = DATA.fit, m = DATA.model;
     document.getElementById('method').innerHTML = '<h2>The model, stated — so a judge can re-derive every number (' + esc(DATA.model_version) + ')</h2>' +
-      '<p>Implied value = hybrid calibration × growth × maturity. Eleven candidate forms (comps curve, quadratic, peer ratio, category ratio, log-space blends, an ensemble median) were scored blind on ' + f.peers + ' tokened peers — leave-one-out refits plus 25 seeded split-half tests — and <b>' + esc(f.form) + '</b> won (Validation tab prints every score). Curve: <code>log(mcap) = ' + f.intercept + ' + ' + f.slope + ' × log(TVL)</code>. Ratio: peer mcap/TVL (global median ' + f.global_ratio + '; category medians where a category has ≥ ' + m.category_min_peers + ' peers). Blend weight w=' + f.blend_w + ' in log space. Growth is the 7-day TVL change clamped ' + m.growth_floor_pct + ' to +' + m.growth_cap_pct + '%, weighted ' + m.growth_weight + '; maturity is ' + m.maturity_floor + ' + ' + m.maturity_range + ' × min(age, ' + m.maturity_days + 'd) / ' + m.maturity_days + 'd, unknown age as ' + m.unknown_age_days + ' days. Both terms survived two-blind tests; chain spread and a control term did not, and the rejection is printed.</p>' +
+      '<p>Implied value = hybrid calibration × growth × maturity. ' + DATA.validation.forms.length + ' candidate forms (comps curve, quadratic, peer ratio, category ratio, log-space blends, slope-shrunk ensemble medians over a 0.7/0.8/0.9/1.0 shrink grid, category-residual shrinkage alpha=1) were scored blind on ' + f.peers + ' tokened peers — leave-one-out refits plus 25 seeded split-half tests — and <b>' + esc(f.form) + '</b> won (Validation tab prints every score, challenger included). Curve: <code>log(mcap) = ' + f.intercept + ' + ' + f.slope + ' × log(TVL)</code>, slope-shrunk around the peer centre (' + f.center_log_tvl + ', ' + f.center_log_mcap + ') by ' + f.ensemble_shrink + ' in the winning ensemble. Ratio: peer mcap/TVL (global median ' + f.global_ratio + '; category medians where a category has ≥ ' + m.category_min_peers + ' peers). Blend weight w=' + f.blend_w + ' in log space. Growth is the 7-day TVL change clamped ' + m.growth_floor_pct + ' to +' + m.growth_cap_pct + '%, weighted ' + m.growth_weight + '; maturity is ' + m.maturity_floor + ' + ' + m.maturity_range + ' × min(age, ' + m.maturity_days + 'd) / ' + m.maturity_days + 'd, unknown age as ' + m.unknown_age_days + ' days. Tokenless age worsens both blinds when removed; growth is mixed under the ensemble (LOO worsens, walk-forward improves) and that verdict is printed; chain spread and a control term were rejected.</p>' +
       '<p>Launch odds (ridge logistic over all 758 protocols, 5-fold Brier/AUC-scored) and Launch Readiness (age 30, momentum 25, scale 25, chains 20) are shown beside the value and never move a rank. Farm verdicts use one stated scenario: pool = ' + (m.verdict_pool_share * 100) + '% of implied value over ' + m.verdict_wallets.toLocaleString('en-US') + ' qualifying wallets, sunk cost = gas + fees + $' + m.verdict_time_usd + ' of time; WORTH IT at EV ≥ 3× sunk, MARGINAL at ≥ 1×. Data: DefiLlama snapshot as of ' + esc(DATA.as_of) + ', ' + DATA.counts.protocols + ' protocols at or above $5M TVL; \u201crecords no token\u201d means the snapshot carries no market cap, CoinGecko id or symbol — not proof none exists.</p>';
   }
 

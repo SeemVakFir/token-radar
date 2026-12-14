@@ -121,3 +121,57 @@ body.cream .toppays{margin:0 0 8px;padding:8px 10px;background:#e6f2e4;border:1p
 body.cream .evidence .formula{font-size:13.5px;line-height:1.38}
 body.cream .proofnote{font-size:12px;line-height:1.38}
 body.cream .proof{gap:9px;margin-top:9px}
+
+/* v3.9 cover: mini-board, gate line, honesty card, tighter frame */
+#cover .evidence{margin-top:10px}
+table.miniboard{border:1px solid var(--line);margin-bottom:8px}
+table.miniboard td{padding:4px 8px;font-size:13.5px}
+table.miniboard tr.gateline td{padding:2px 8px;font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--acc);border-bottom:2px solid var(--acc);background:var(--panel2)}
+table.miniboard tr.minifoot td{padding:3px 8px;font-size:12px;color:var(--mut);border-bottom:0}
+body.cream .footnote{margin:2px 0 8px;font-size:12px;color:var(--mut)}
+body.cream .honesty{margin:9px 0 0;padding:7px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;font-size:12.5px;line-height:1.4}
+body.cream .stats{gap:8px}
+body.cream .stat{padding:4px 8px}
+body.cream .stat b{font-size:16px}
+body.cream .audit{font-size:12px}
+body.cream .chip{font-size:11px;padding:1px 7px}
+body.cream h1{font-size:23px}
+body.cream .top{padding-bottom:8px}
+body.cream .evidence .toppays{font-size:13px;padding:6px 9px}
+body.cream .chartrow{padding:1px 0}
+body.cream .acctbar{height:34px}
+body.cream .evidence .never{font-size:13px}
+
+/* v3.9 cover fit: whole cover incl. honesty card inside the 1440x1152 frame */
+body.cream .top{padding:10px 0 6px}
+body.cream h1{font-size:21px;margin:0 0 2px}
+body.cream .sub{font-size:13px;line-height:1.3;max-width:760px;margin:0}
+body.cream .stat{padding:3px 8px}
+body.cream .stat b{font-size:15px}
+body.cream .stat span{font-size:10.5px;line-height:1.25}
+body.cream .audit{font-size:11px;line-height:1.5;padding:5px 9px;margin-top:6px}
+body.cream .chip{font-size:10.5px;padding:0 6px}
+#cover .evidence{margin-top:7px;padding:9px 12px}
+#cover table.miniboard{margin-bottom:6px}
+#cover table.miniboard td{padding:2.5px 8px;font-size:13px}
+#cover .toppays{font-size:12.5px;line-height:1.32;padding:5px 9px;margin:0 0 5px}
+#cover .chartrow{font-size:11.5px;line-height:1.25;padding:0}
+#cover .footnote{font-size:11.5px;margin:3px 0 5px}
+#cover .formula{font-size:12.5px;line-height:1.3;margin:0 0 5px}
+#cover .acctbar{height:26px;margin:5px 0}
+#cover .never{font-size:12.5px;line-height:1.3;margin:0 0 6px}
+#cover .proof{gap:8px;margin-top:0}
+#cover .proofbox{padding:7px 9px}
+#cover .proofbox h3{font-size:11.5px;margin:0 0 4px}
+#cover .proofbox h3:not(:first-child){margin-top:7px}
+#cover table.mini td,#cover table.mini th{padding:2px 5px;font-size:11.5px}
+#cover .proofnote{font-size:11px;line-height:1.3;margin:4px 0 0}
+#cover .termline{font-size:11.5px;padding:1.5px 0}
+#cover .bigline{font-size:14px;margin:0}
+#cover .honesty{font-size:12px;line-height:1.32;padding:6px 9px;margin-top:7px}
+#cover .proofbox{padding:6px 9px}
+#cover .termline{padding:1px 0}
+#cover .chartrow{line-height:1.18}
+body.cream .audit{line-height:1.42}
+#cover table.miniboard td{padding:2px 8px}
+#cover .evidence{padding:8px 12px}
