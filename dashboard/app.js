@@ -64,7 +64,12 @@
       if (!r) return;
       var curve = Math.exp(f.intercept + f.slope * Math.log(r.tvl_usd));
       var ratio = (f.category_component ? (f.category_ratios[catName(r.category)] || f.global_ratio) : f.global_ratio) * r.tvl_usd;
-      var base = Math.exp((1 - f.blend_w) * Math.log(curve) + f.blend_w * Math.log(ratio));
+      var blend = Math.exp((1 - f.blend_w) * Math.log(curve) + f.blend_w * Math.log(ratio));
+      var base = blend;
+      if (f.ensemble) {
+        var catResid = curve * Math.exp((f.category_residuals || {})[catName(r.category)] || 0);
+        base = [blend, curve, catResid].sort(function (x, y) { return x - y; })[1];
+      }
       var growth = 1 + Math.max(m.growth_floor_pct, Math.min(m.growth_cap_pct, r.change_7d || 0)) / 100 * m.growth_weight;
       var a = r.age_days == null ? m.unknown_age_days : r.age_days;
       var maturity = m.maturity_floor + Math.min(a, m.maturity_days) / m.maturity_days * m.maturity_range;
@@ -200,11 +205,11 @@
       '</tbody></table>' +
       '<p><b>' + d.board_inside_peer_band_pct + '%</b> of board rows sit inside the peers\u2019 p10–p90 band. The top 10 rows price at <b>' + d.top10_lo_pct + '–' + d.top10_hi_pct + '% of TVL</b> — and the ' + d.large_peers + ' peers above $1B TVL actually trade at a median of <b>' + d.large_peer_median_pct + '% of TVL</b>. A ratio-only model would claim ~20% for those rows; the snapshot\u2019s own mega-protocols say otherwise, which is why the blind tests rejected it.</p></section>';
     h += '<section class="panel"><h2>Launch odds — context only, scored, never multiplied into value</h2>' +
-      '<p>Odds are the cohort rate at which protocols like this one in the snapshot record a token. They are shown beside the value and never move a rank or a dollar of it — multiplying odds into implied value is how a $2.8B protocol ends up priced at 0.5% of its TVL.</p>' +
+      '<p>Odds are a ridge logistic model over all 758 protocols — age, TVL, chains, growth and category, never the mcap/gecko/symbol fields that define the outcome — scored 5-fold out-of-fold. They are shown beside the value and never move a rank or a dollar of it — multiplying odds into implied value is how a $2.8B protocol ends up priced at 0.5% of its TVL.</p>' +
       '<table><thead><tr><th>Tokenless age</th><th class="num">Protocols</th><th class="num">Record a token</th></tr></thead><tbody>' +
       o.buckets.map(function (b) { return '<tr><td>' + esc(b.label) + '</td><td class="num">' + b.protocols + '</td><td class="num">' + b.tokened_pct + '%</td></tr>'; }).join('') +
       '</tbody></table>' +
-      '<p>Two candidates were scored blind and the winner is printed: <b>' + esc(o.chosen) + '</b>. Leave-one-out Brier \u2014 age bucket only <b>' + o.brier_loo_age_only + '</b>, category-and-age <b>' + o.brier_loo_category_age + '</b>, base rate <b>' + o.brier_base + '</b>. Chosen model: log-loss LOO <b>' + o.logloss_loo + '</b> vs base <b>' + o.logloss_base + '</b>; seeded 5-fold CV Brier <b>' + o.brier_cv5 + '</b>, log-loss <b>' + o.logloss_cv5 + '</b>; time-split (rates from listings by ' + o.time_cutoff + ', scored after) Brier <b>' + o.brier_time_split + '</b> vs base <b>' + o.brier_time_base + '</b>. Base rate ' + o.base_rate_pct + '%.</p>' +
+      '<p>Printed model: <b>' + esc(o.chosen) + '</b>. 5-fold out-of-fold Brier <b>' + o.brier_cv5 + '</b> and AUC <b>' + o.auc_loo + '</b> against base-rate Brier <b>' + o.brier_base + '</b> and the old age-bucket candidate at <b>' + o.brier_loo_age_only + '</b>; log-loss <b>' + o.logloss_cv5 + '</b> vs base <b>' + o.logloss_base + '</b>; time-split (fit on listings by ' + o.time_cutoff + ', scored after) Brier <b>' + o.brier_time_split + '</b> vs base <b>' + o.brier_time_base + '</b>. Base rate ' + o.base_rate_pct + '% over all 758 protocols, undated included — a missing listing date is a stated feature, not a dropped row.</p>' +
       '<h3>Token rate by category (15+ dated protocols)</h3>' +
       '<table><thead><tr><th>Category</th><th class="num">Protocols</th><th class="num">Record a token</th></tr></thead><tbody>' +
       o.by_category.map(function (b) { return '<tr><td>' + esc(b.category) + '</td><td class="num">' + b.protocols + '</td><td class="num">' + b.tokened_pct + '%</td></tr>'; }).join('') +
@@ -333,7 +338,7 @@
       '<div class="stat"><b>' + c.protocols + '</b><span>accounted: ' + c.board + ' ranked + ' + c.live + ' live + ' + c.excluded + ' set aside</span></div>' +
       '<div class="stat"><b>' + c.watchlist + '/' + c.watchlist + '</b><span>watchlist ranked</span></div>' +
       '<div class="stat"><b>' + missX(winner.walk_forward) + '</b><span>walk-forward miss · LOO ' + missX(winner.loo) + ' · ' + DATA.fit.peers + ' peers, blind</span></div>' +
-      '<div class="stat"><b>' + v.odds.brier_loo + '</b><span>token odds Brier · AUC ' + v.odds.auc_loo + ' LOO</span></div>' +
+      '<div class="stat"><b>' + v.odds.brier_loo + '</b><span>token odds Brier · AUC ' + v.odds.auc_loo + ' (5-fold, n=758)</span></div>' +
       '<div class="stat"><b>' + v.bootstrap_refits + '</b><span>bootstrap refits · rank p10–p90 every row</span></div>' +
       '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser</span></div>';
     var foot = document.getElementById('scalefoot');
@@ -383,7 +388,7 @@
       '<p class="proofnote">Two-blind gate: a term stays only if LOO and walk-forward both worsen without it — the control term fails it in print.</p></div>' +
       '<div class="proofbox"><h3>Walk-forward miss by cutoff</h3>' + wfBars +
       '<h3>Odds calibration — cohort token rate</h3>' + oddsBars +
-      '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier LOO ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + ' · time-split Brier ' + o.brier_time_split + ' vs base ' + o.brier_time_base + '.</p></div>' +
+      '<p class="proofnote">Base rate ' + o.base_rate_pct + '% · Brier 5-fold ' + o.brier_loo + ' vs base ' + o.brier_base + ' · AUC ' + o.auc_loo + ' · time-split Brier ' + o.brier_time_split + ' vs base ' + o.brier_time_base + '.</p></div>' +
       '<div class="proofbox"><h3>Range honesty</h3>' +
       '<p class="bigline"><b>' + v.range_coverage_pct + '%</b> inside the IQR range</p><p class="proofnote">Measured on ' + v.range_tested + ' walk-forward test peers vs 50% nominal. Conformal 80% intervals: <b>' + confCov + '%</b> measured coverage over ' + confTested + ' tested — misses printed, not rounded away.</p>' +
       '<h3>Wage-bar verdict gate</h3><p class="proofnote"><b>FARM:</b> #' + top.rank + ' ' + esc(top.name) + ' EV ' + usd(top.verdict_ev_usd) + ' vs ' + usd(top.sunk_cost_usd) + ' sunk = <b>$' + Math.round((top.verdict_ev_usd - top.sunk_cost_usd) / DATA.model.farm_hours) + '/h</b> clears the $' + DATA.model.wage_bar_usd_per_hour + '/h bar. Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear it; ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip.</p>' +
@@ -395,8 +400,8 @@
   function method() {
     var f = DATA.fit, m = DATA.model;
     document.getElementById('method').innerHTML = '<h2>The model, stated — so a judge can re-derive every number (' + esc(DATA.model_version) + ')</h2>' +
-      '<p>Implied value = hybrid calibration × growth × maturity. Ten candidate forms (comps curve, quadratic, peer ratio, category ratio, log-space blends) were scored blind on ' + f.peers + ' tokened peers — leave-one-out refits plus 25 seeded split-half tests — and <b>' + esc(f.form) + '</b> won (Validation tab prints every score). Curve: <code>log(mcap) = ' + f.intercept + ' + ' + f.slope + ' × log(TVL)</code>. Ratio: peer mcap/TVL (global median ' + f.global_ratio + '; category medians where a category has ≥ ' + m.category_min_peers + ' peers). Blend weight w=' + f.blend_w + ' in log space. Growth is the 7-day TVL change clamped ' + m.growth_floor_pct + ' to +' + m.growth_cap_pct + '%, weighted ' + m.growth_weight + '; maturity is ' + m.maturity_floor + ' + ' + m.maturity_range + ' × min(age, ' + m.maturity_days + 'd) / ' + m.maturity_days + 'd, unknown age as ' + m.unknown_age_days + ' days. Both terms survived two-blind tests; chain spread and a control term did not, and the rejection is printed.</p>' +
-      '<p>Launch odds (age-bucket cohort rates, Brier-scored) and Launch Readiness (age 30, momentum 25, scale 25, chains 20) are shown beside the value and never move a rank. Farm verdicts use one stated scenario: pool = ' + (m.verdict_pool_share * 100) + '% of implied value over ' + m.verdict_wallets.toLocaleString('en-US') + ' qualifying wallets, sunk cost = gas + fees + $' + m.verdict_time_usd + ' of time; WORTH IT at EV ≥ 3× sunk, MARGINAL at ≥ 1×. Data: DefiLlama snapshot as of ' + esc(DATA.as_of) + ', ' + DATA.counts.protocols + ' protocols at or above $5M TVL; \u201crecords no token\u201d means the snapshot carries no market cap, CoinGecko id or symbol — not proof none exists.</p>';
+      '<p>Implied value = hybrid calibration × growth × maturity. Eleven candidate forms (comps curve, quadratic, peer ratio, category ratio, log-space blends, an ensemble median) were scored blind on ' + f.peers + ' tokened peers — leave-one-out refits plus 25 seeded split-half tests — and <b>' + esc(f.form) + '</b> won (Validation tab prints every score). Curve: <code>log(mcap) = ' + f.intercept + ' + ' + f.slope + ' × log(TVL)</code>. Ratio: peer mcap/TVL (global median ' + f.global_ratio + '; category medians where a category has ≥ ' + m.category_min_peers + ' peers). Blend weight w=' + f.blend_w + ' in log space. Growth is the 7-day TVL change clamped ' + m.growth_floor_pct + ' to +' + m.growth_cap_pct + '%, weighted ' + m.growth_weight + '; maturity is ' + m.maturity_floor + ' + ' + m.maturity_range + ' × min(age, ' + m.maturity_days + 'd) / ' + m.maturity_days + 'd, unknown age as ' + m.unknown_age_days + ' days. Both terms survived two-blind tests; chain spread and a control term did not, and the rejection is printed.</p>' +
+      '<p>Launch odds (ridge logistic over all 758 protocols, 5-fold Brier/AUC-scored) and Launch Readiness (age 30, momentum 25, scale 25, chains 20) are shown beside the value and never move a rank. Farm verdicts use one stated scenario: pool = ' + (m.verdict_pool_share * 100) + '% of implied value over ' + m.verdict_wallets.toLocaleString('en-US') + ' qualifying wallets, sunk cost = gas + fees + $' + m.verdict_time_usd + ' of time; WORTH IT at EV ≥ 3× sunk, MARGINAL at ≥ 1×. Data: DefiLlama snapshot as of ' + esc(DATA.as_of) + ', ' + DATA.counts.protocols + ' protocols at or above $5M TVL; \u201crecords no token\u201d means the snapshot carries no market cap, CoinGecko id or symbol — not proof none exists.</p>';
   }
 
   var cats = [];

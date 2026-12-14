@@ -90,6 +90,6 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (every rankable pre-token protocol; ${radar.counts.live} live set aside, ${radar.counts.excluded} excluded with reasons)\n` +
-    `token radar: form "${radar.fit.form}" won the blind tests on ${radar.fit.peers} peers; verdicts ${radar.verdict_counts['WORTH IT']} WORTH IT / ${radar.verdict_counts.MARGINAL} MARGINAL / ${radar.verdict_counts.SKIP} SKIP; odds Brier LOO ${radar.validation.odds.brier_loo} vs base ${radar.validation.odds.brier_base}\n` +
+    `token radar: form "${radar.fit.form}" won the blind tests on ${radar.fit.peers} peers; verdicts ${radar.verdict_counts['WORTH IT']} WORTH IT / ${radar.verdict_counts.MARGINAL} MARGINAL / ${radar.verdict_counts.SKIP} SKIP; odds Brier 5-fold ${radar.validation.odds.brier_loo} vs base ${radar.validation.odds.brier_base}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dash.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

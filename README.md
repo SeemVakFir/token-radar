@@ -1,4 +1,4 @@
-# Token Radar: 37 Blind-Tested Models, Conformal P10-P90 & Costed Farm Verdicts (200-Bootstrap, 7/7 Integrity)
+# Token Radar: Forward-Tested Farm Verdicts — 0.78 AUC Token Odds & Costed TGE Sizing Across 758 Protocols
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)
@@ -19,8 +19,9 @@ pools, and bridges/wrapped/staked forms of already-traded tokens, never ranked a
 
 ## The model, stated (radar-3.0)
 
-The model was selected, not asserted. Ten candidate value forms — a log-log comps curve, a
-quadratic curve, peer and category mcap/TVL ratios, and log-space blends — are scored blind at
+The model was selected, not asserted. Eleven candidate value forms — a log-log comps curve, a
+quadratic curve, peer and category mcap/TVL ratios, log-space blends, and an ensemble
+median of blend, curve and a shrunk category-residual leg — are scored blind at
 run time on the 128 peers that already record a token: leave-one-out refits plus 25 seeded
 split-half tests, with walk-forward errors printed beside. The winner, **blend curve+ratio
 w=0.25** (combined median log error 2.496 vs 2.563 curve-only and 3.281 ratio-only), prices
@@ -30,9 +31,12 @@ tests (leave-one-out and walk-forward) worsen without them. Chain spread and a c
 per-category errors, range coverage and the board's implied/TVL distribution against the
 peers' actual mcap/TVL distribution are all rendered on the dashboard's Validation tab.
 
-- **Launch odds**: age-bucket vs category-and-age shrunk cohort rates, scored blind
-  (Brier + log-loss leave-one-out, 5-fold CV, time-split); the winner prices the odds column
-  as context and is never multiplied into the value. Expected value is its own column.
+- **Launch odds**: ridge logistic regression over **all 758 protocols** (age, TVL, chains,
+  growth, category — never the mcap/gecko/symbol fields that define the outcome; a missing
+  listing date is a stated feature, not a dropped row), scored seeded 5-fold out-of-fold:
+  **Brier 0.190, AUC 0.783** against base-rate 0.248 and the old age-bucket candidate at
+  0.225. Odds price the odds column as context and are never multiplied into the value.
+  Expected value is its own column.
 - **Rank stability**: 200 seeded bootstrap refits of the peer set reprice the whole board;
   every row carries rank and implied-value p10–p90 ranges. Conformal-style 80% intervals
   per category print measured walk-forward coverage beside the nominal level.
