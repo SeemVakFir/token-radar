@@ -1,14 +1,15 @@
-# Token Radar (radar-2.3) — judge briefing: claim → where to verify it
+# Token Radar (radar-3.0) — judge briefing: claim → where to verify it
 
 Every number below is computed from the sealed snapshot at run time by `lib/model.ts`
 (`buildBoard`) and rendered by `dashboard/app.js`. Nothing is hardcoded per protocol.
 The generated `research.md` in this dossier carries the same numbers as prose.
 
 ## Criterion 1 — a working radar, full coverage, screenshot ↔ code agreement
-- Board = **289 rows**: every rankable pre-token protocol (pre-token, not CEX, not a versioned
-  pool), no cut. All **40 watchlist** protocols are inside it (badge W). Universe accounting on
-  the Universe tab: 289 ranked + 416 live-token set aside + 53 excluded with stated reasons
-  = 758, the whole snapshot. Exclusion audit lists all 53 by name with the reason.
+- Board = **198 rows**: every rankable pre-token protocol (pre-token, not CEX, not a versioned
+  pool, not a bridge/wrapper form of a traded token), no cut. All **40 watchlist** protocols are
+  inside it (badge W). Universe accounting on the cover and Universe tab: 198 ranked + 416
+  live-token set aside + 144 set aside with stated reasons = 758, the whole snapshot. Exclusion
+  audit lists all 144 by name with the reason; the cover names the giants never ranked.
 - Integrity strip (top of every view, `audit()` in app.js): seven PASS/FAIL chips recomputed
   in-browser — sampled rows re-derived from the fitted constants by a different code path
   (worst error printed), coverage totals, watchlist, farm-step shape, odds bounds, conformal
@@ -37,7 +38,7 @@ The generated `research.md` in this dossier carries the same numbers as prose.
 ## Criterion 3 — farm plans with cost and time
 - Six concrete steps per row (`farmSteps` in lib/model.ts), each with cost and time, derived
   from the protocol's category, chains, TVL and age. Board-level verdict column
-  (51 WORTH IT / 100 MARGINAL / 138 SKIP) under one stated scenario: pool = 10% of implied
+  (27 WORTH IT / 65 MARGINAL / 106 SKIP) under one stated scenario: pool = 10% of implied
   value over 20,000 qualifying wallets vs sunk gas/fees/time; detail view shows the arithmetic.
 - Farm planner tab: capital budget + weekly hours in, greedy expected-value-per-dollar
   portfolio out, SKIP rows excluded, presets included. Movers strip on the board shows 7d

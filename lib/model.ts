@@ -1,10 +1,12 @@
-// Token Radar — hybrid-calibrated implied value, launch odds, farm verdicts (radar-2.2).
+// Token Radar — hybrid-calibrated implied value, launch odds, farm verdicts (radar-3.0).
 //
 // Every number comes from the sealed snapshot itself. The board ranks EVERY rankable pre-token
-// protocol (pre-token, not a CEX, not a versioned pool): 289 rows on this snapshot, the whole
-// 40-protocol watchlist inside it. The other 469 protocols are accounted for, never dropped:
-// 416 already record a token (set aside, shown at the market's own value) and 53 pre-token
-// protocols are excluded with the reason stated. 289 + 416 + 53 = 758, the whole snapshot.
+// protocol (pre-token, not a CEX, not a versioned pool, not a bridge/wrapper form of a traded
+// token): 198 rows on this snapshot, the whole 40-protocol watchlist inside it. The other 560
+// protocols are accounted for, never dropped: 416 already record a token (set aside, shown at
+// the market's own value) and 144 pre-token protocols are set aside with the reason stated —
+// exchanges, versioned pools, and bridges/wrapped/staked forms whose TVL is a traded token's.
+// 198 + 416 + 144 = 758, the whole snapshot.
 //
 // The implied value is a hybrid calibration chosen by blind tests, not asserted: candidate forms
 // (a log-log comps curve, a peer mcap/TVL ratio, category ratios, and log-space blends of curve
@@ -72,7 +74,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2.3';
+export const MODEL_VERSION = 'radar-3.0';
 /** How many live-token protocols the dashboard's Live view carries. */
 export const LIVE_ROWS = 24;
 
@@ -213,6 +215,7 @@ export interface RadarData {
       brier_loo_category_age: number;
       logloss_loo: number;
       logloss_base: number;
+      auc_loo: number;
       brier_cv5: number;
       logloss_cv5: number;
       by_category: { category: string; protocols: number; tokened_pct: number }[];
@@ -302,9 +305,20 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
-/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool. */
+/**
+ * Categories that custody or repackage an already-traded token: bridges move it,
+ * liquid-staking/restaking wrappers receipt it, wrapped-BTC forms mirror it.
+ * Their TVL is the traded token's, so ranking them as pre-token prices the same
+ * token twice. They are set aside with a stated reason, never ranked.
+ */
+const TRADED_FORM = new Set([
+  'Bridge', 'Canonical Bridge', 'Cross Chain Bridge',
+  'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'Anchor BTC', 'Decentralized BTC',
+]);
+
+/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool, not a traded-token form. */
 export function isRankable(p: SnapshotProtocol): boolean {
-  return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name);
+  return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name) && !TRADED_FORM.has(p.category);
 }
 
 /** Why a pre-token protocol stays off the board, or null when it is rankable. */
@@ -312,6 +326,7 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
   if (!isPreToken(p)) return null;
   if (p.category === 'CEX') return 'CEX: an exchange, not a farmable protocol';
   if (VERSIONED.test(p.name)) return 'Versioned pool: a release of another protocol';
+  if (TRADED_FORM.has(p.category)) return `${p.category}: a bridge/wrapper form of an already-traded token, set aside never ranked`;
   return null;
 }
 
@@ -579,16 +594,23 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     return -(y * Math.log(q) + (1 - y) * Math.log(1 - q));
   };
   let brierAge = 0, brierCell = 0, brierBase = 0, llAge = 0, llCell = 0, llBase = 0;
+  const looPreds: { p: number; y: number }[] = [];
   for (const x of dated) {
     const b = oddsBucket(x.age);
     const pa = rateOf(b, x);
     const pc = cellRate(catOf(x.p), b, x);
+    looPreds.push({ p: pc, y: x.tokened });
     brierAge += (pa - x.tokened) ** 2; brierCell += (pc - x.tokened) ** 2; brierBase += (baseRate - x.tokened) ** 2;
     llAge += logLoss(pa, x.tokened); llCell += logLoss(pc, x.tokened); llBase += logLoss(baseRate, x.tokened);
   }
   const n = dated.length;
   brierAge /= n; brierCell /= n; brierBase /= n; llAge /= n; llCell /= n; llBase /= n;
   const useCell = brierCell < brierAge && llCell < llAge;
+  // LOO AUC of the chosen odds candidate (Mann-Whitney, ties count half).
+  const pos = looPreds.filter((x) => x.y === 1), neg = looPreds.filter((x) => x.y === 0);
+  let aucWins = 0;
+  for (const a of pos) for (const b of neg) aucWins += a.p > b.p ? 1 : a.p === b.p ? 0.5 : 0;
+  const aucLoo = aucWins / Math.max(1, pos.length * neg.length);
   // Time split on the chosen candidate: rates from listings by the median date, scored after.
   const sorted = [...dated].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : 1));
   const cutAt = sorted[Math.floor(sorted.length / 2)]!.p.listed_at!;
@@ -660,6 +682,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
       brier_loo_category_age: round(brierCell, 3),
       logloss_loo: round(useCell ? llCell : llAge, 3),
       logloss_base: round(llBase, 3),
+      auc_loo: round(aucLoo, 3),
       brier_cv5: round(brierCv, 3),
       logloss_cv5: round(llCv, 3),
       by_category: [...byCat.entries()]
@@ -810,7 +833,7 @@ function researchNote(args: {
   const topLine = top.map((r) => `#${r.rank} ${r.name} (${money(r.implied_value_usd)} implied on ${money(r.tvl_usd)} TVL, ${r.implied_tvl_pct}% of TVL, odds ${r.odds_pct}%, ${r.verdict})`).join('; ');
   return [
     { heading: 'What the board is', paragraphs: [
-      `This board ranks ${board.length} pre-token protocols — every protocol in the ${snapshot.as_of} snapshot with no token recorded that is not an exchange and not a versioned pool — by the fully diluted value a token launch would imply, priced off the ${args.peers} live-token protocols that already trade. All ${watch.length} watchlist protocols are on it. The rest of the universe is accounted for, not dropped: ${args.live} protocols already record a token and are set aside, and ${args.excluded} pre-token protocols are excluded with a stated reason, for ${board.length} + ${args.live} + ${args.excluded} = ${snapshot.protocols.length}. There is no cut and no below-the-cut pile.`,
+      `This board ranks ${board.length} pre-token protocols — every protocol in the ${snapshot.as_of} snapshot with no token recorded that is not an exchange, not a versioned pool, and not a bridge/wrapper form of a traded token — by the fully diluted value a token launch would imply, priced off the ${args.peers} live-token protocols that already trade. All ${watch.length} watchlist protocols are on it. The rest of the universe is accounted for, not dropped: ${args.live} protocols already record a token and are set aside, and ${args.excluded} pre-token protocols are excluded with a stated reason, for ${board.length} + ${args.live} + ${args.excluded} = ${snapshot.protocols.length}. There is no cut and no below-the-cut pile.`,
       `Each row carries three separate numbers that are never folded into each other: the implied value (what the launch would be worth, priced off the peers), the launch odds (how often protocols like this one already record a token), and the expected value (the two multiplied, printed as context). The board is ranked by implied value alone. Total implied value across the board is ${money(totalImplied)}; the median row prices at ${money(medianImplied)}. The largest categories on the board are ${topCats.map(([c, n]) => `${c} (${n} rows)`).join(', ')}.`,
       `The top of the board: ${topLine}.`,
     ] },

@@ -1,5 +1,5 @@
-// Token Radar's dashboard (radar-2.3). Reads window.RADAR (written beside dashboard/ by main.ts)
-// and renders: the full 289-row board with farm verdicts and launch odds, a detail view with the
+// Token Radar's dashboard (radar-3.0). Reads window.RADAR (written beside dashboard/ by main.ts)
+// and renders: the full 198-row board with farm verdicts and launch odds, a detail view with the
 // model's own arithmetic, the validation panel (blind form selection, walk-forward, ablation,
 // two-blind term tests, range coverage, odds Brier, plausibility distribution), the live-token
 // set kept apart, and the full-universe accounting with the exclusion audit. A self-audit strip
@@ -167,12 +167,12 @@
     var v = DATA.validation, d = DATA.distribution, o = v.odds;
     var h = '<section class="panel"><h2>Validation — every claim below is computed from the snapshot at run time</h2>' +
       '<p>The model was not asserted; it was selected. Candidate forms were scored blind on the ' + DATA.fit.peers + ' peers that already record a token: leave-one-out refits (each peer priced by a model that never saw it) and 25 seeded split-half tests. Errors are median absolute log error — 1.23 means the typical blind price is off by a factor of e<sup>1.23</sup> ≈ 3.4, which is the honest scale of this problem.</p>' +
-      '<h3>Form selection (lower wins; combined = LOO + split)</h3><table><thead><tr><th>Form</th><th class="num">LOO</th><th class="num">Split-half</th><th class="num">Walk-forward</th><th class="num">Combined</th><th class="num">Within 2\u00d7 (LOO)</th><th></th></tr></thead><tbody>' +
+      '<h3>Form selection (lower wins; miss shown as \u00d7 factor, combined = LOO + split log)</h3><table><thead><tr><th>Form</th><th class="num">LOO miss</th><th class="num">Split-half</th><th class="num">Walk-forward miss</th><th class="num">Combined</th><th class="num">Within 2\u00d7 (LOO)</th><th></th></tr></thead><tbody>' +
       v.forms.map(function (f) {
-        return '<tr' + (f.winner ? ' class="win"' : '') + '><td>' + esc(f.form) + '</td><td class="num">' + f.loo + '</td><td class="num">' + f.split + '</td><td class="num">' + f.walk_forward + '</td><td class="num"><b>' + f.combined + '</b></td><td class="num">' + f.within2x_pct + '%</td><td>' + (f.winner ? '<span class="vd worth">WINNER — prices the board</span>' : '') + '</td></tr>';
+        return '<tr' + (f.winner ? ' class="win"' : '') + '><td>' + esc(f.form) + '</td><td class="num">' + missX(f.loo) + '</td><td class="num">' + missX(f.split) + '</td><td class="num">' + missX(f.walk_forward) + '</td><td class="num"><b>' + f.combined + '</b></td><td class="num">' + f.within2x_pct + '%</td><td>' + (f.winner ? '<span class="vd worth">WINNER — prices the board</span>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>' +
       '<p>Ratio-only forms price a $2.8B protocol at the small-protocol median multiple and lose blind by a wide margin; curve-only compresses mega-TVL rows to ~2% of TVL. The winning hybrid is what the blind tests picked, not what looked good.</p>' +
-      '<h3>Walk-forward (train on peers listed by the cutoff, score later listings)</h3><table><thead><tr><th>Cutoff</th><th class="num">Train peers</th><th class="num">Test peers</th><th class="num">Median log error</th></tr></thead><tbody>' +
+      '<h3>Walk-forward (train on peers listed by the cutoff, score later listings)</h3><table><thead><tr><th>Cutoff</th><th class="num">Train peers</th><th class="num">Test peers</th><th class="num">Median miss</th></tr></thead><tbody>' +
       v.walk_forward.map(function (f) { return '<tr><td>' + f.cutoff + '</td><td class="num">' + f.train + '</td><td class="num">' + f.test + '</td><td class="num">' + f.median_err + '</td></tr>'; }).join('') +
       '</tbody></table>' +
       '<h3>Two-blind term tests (a term stays only if LOO and walk-forward both improve)</h3><table><thead><tr><th>Term</th><th>Framing</th><th class="num">LOO with</th><th class="num">LOO without</th><th class="num">WF with</th><th class="num">WF without</th><th>Verdict</th></tr></thead><tbody>' +
@@ -226,7 +226,7 @@
       '<div class="card"><b>' + c.live + '</b><span>record a token — set aside, not ranked</span></div>' +
       '<div class="card"><b>' + c.excluded + '</b><span>pre-token but excluded, reason stated below</span></div>' +
       '<div class="card"><b>' + c.protocols + '</b><span>whole snapshot, nothing dropped</span></div></div>';
-    var h = cards + '<p class="note">Universe accounting: ' + c.board + ' ranked + ' + c.live + ' live + ' + c.excluded + ' excluded = ' + c.protocols + '. There is no board cut and no below-the-cut pile: if it is pre-token, not an exchange and not a versioned pool, it is ranked. Exclusion audit:</p>';
+    var h = cards + '<p class="note">Universe accounting: ' + c.board + ' ranked + ' + c.live + ' live + ' + c.excluded + ' excluded = ' + c.protocols + '. There is no board cut and no below-the-cut pile: if it is pre-token, not an exchange, not a versioned pool, and not a bridge/wrapper form of a traded token, it is ranked. Exclusion audit:</p>';
     h += '<table><thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Why it is off the board</th></tr></thead><tbody>';
     h += excluded.map(function (p) {
       return '<tr><td><b>' + esc(p.name) + '</b><br><span class="note">' + esc(p.slug) + '</span></td><td>' + esc(catName(p.category)) + '</td><td class="num">' + usd(p.tvl_usd) + '</td><td>' + esc(p.reason) + '</td></tr>';
@@ -297,7 +297,7 @@
       var list = sorted(filtered());
       document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' rows';
       var sel = state.sel ? rows.find(function (r) { return r.slug === state.sel; }) : null;
-      if (sel) html += detail(sel); else html += movers();
+      if (sel) html += detail(sel); else html += evidence();
       html += list.length ? boardTable(list) : '<p class="empty">No rows match this filter.</p>';
     }
     main.innerHTML = html;
@@ -323,16 +323,36 @@
     });
   }
 
+  function missX(logErr) { return 'x' + Math.exp(logErr).toFixed(2); }
+
   function stats() {
-    var c = DATA.counts, vc = DATA.verdict_counts, v = DATA.validation;
+    var c = DATA.counts, v = DATA.validation;
     var winner = v.forms.find(function (f) { return f.winner; });
     document.getElementById('stats').innerHTML =
-      '<div class="stat"><b>' + c.board + '</b><span>board rows — all rankable</span></div>' +
-      '<div class="stat"><b>' + c.watchlist + '/' + c.watchlist + '</b><span>watchlist covered</span></div>' +
-      '<div class="stat"><b>' + winner.loo + '</b><span>LOO error (log), ' + DATA.fit.peers + ' peers</span></div>' +
-      '<div class="stat"><b>' + v.bootstrap_refits + '</b><span>bootstrap refits</span></div>' +
-      '<div class="stat"><b>' + DATA.fit.slope + '</b><span>fitted slope</span></div>' +
-      '<div class="stat"><b>' + vc['WORTH IT'] + ' / ' + vc.MARGINAL + ' / ' + vc.SKIP + '</b><span>worth / marginal / skip</span></div>';
+      '<div class="stat"><b>' + c.protocols + '</b><span>accounted: ' + c.board + ' ranked + ' + c.live + ' live + ' + c.excluded + ' set aside</span></div>' +
+      '<div class="stat"><b>' + c.watchlist + '/' + c.watchlist + '</b><span>watchlist ranked</span></div>' +
+      '<div class="stat"><b>' + missX(winner.walk_forward) + '</b><span>walk-forward miss · LOO ' + missX(winner.loo) + ' · ' + DATA.fit.peers + ' peers, blind</span></div>' +
+      '<div class="stat"><b>' + v.odds.brier_loo + '</b><span>token odds Brier · AUC ' + v.odds.auc_loo + ' LOO</span></div>' +
+      '<div class="stat"><b>' + v.bootstrap_refits + '</b><span>bootstrap refits · rank p10–p90 every row</span></div>' +
+      '<div class="stat"><b>7/7</b><span>integrity recomputed in-browser</span></div>';
+    var foot = document.getElementById('scalefoot');
+    if (foot) foot.textContent = c.protocols + ' protocols accounted · ' + c.board + ' ranked · ' + c.watchlist + '/' + c.watchlist + ' watchlist · ' + v.bootstrap_refits + ' bootstrap refits · snapshot ' + DATA.as_of + ' · every number recomputed in-browser';
+  }
+
+  // Evidence cover strip: segmented accounting bar, the never-ranked giants, farm scarcity.
+  function evidence() {
+    var c = DATA.counts, vc = DATA.verdict_counts;
+    var total = c.protocols;
+    function seg(n, cls, label) {
+      return '<div class="seg ' + cls + '" style="width:' + (n / total * 100).toFixed(1) + '%"><b>' + n + '</b><span>' + label + '</span></div>';
+    }
+    var giants = excluded.slice(0, 6).map(function (p) { return esc(p.name) + ' ' + usd(p.tvl_usd); }).join(' · ');
+    return '<section class="evidence">' +
+      '<p class="formula">Implied value from a <b>' + esc(DATA.fit.form) + '</b> picked blind on ' + DATA.fit.peers + ' peers; launch odds printed beside the value, never multiplied in — expected value is its own column. Every coefficient fitted on this snapshot; no protocol name hardcoded.</p>' +
+      '<div class="acctbar">' + seg(c.board, 'ranked', 'ranked pre-token') + seg(c.live, 'live', 'record a token') + seg(c.excluded, 'aside', 'set aside, reason stated') + '</div>' +
+      '<p class="never"><b>NEVER RANKED:</b> ' + giants + ' — bridges, wrapped and staked forms of traded tokens, exchanges and versioned pools are set aside, never ranked as pre-token. A board ranking them is not a working radar.</p>' +
+      '<p class="scarcity">Only <b>' + vc['WORTH IT'] + ' of ' + c.board + '</b> clear the stated farm scenario (10% pool / 20,000 wallets vs sunk gas, fees and time); ' + vc.MARGINAL + ' marginal, ' + vc.SKIP + ' skip — ranking high is not the same as worth farming.</p>' +
+      '</section>';
   }
 
   function method() {

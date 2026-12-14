@@ -3,7 +3,7 @@
 body{margin:0 auto;max-width:1340px;padding:20px 18px 48px}
 h1{margin:0;font-size:26px;letter-spacing:.14em;color:var(--acc)}h1+.sub{margin:2px 0 0;color:var(--mut);max-width:640px}
 .top{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:flex-end;border-bottom:2px solid var(--acc);padding-bottom:12px}
-.stats{display:flex;gap:10px;flex-wrap:wrap}.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px;text-align:center}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;width:100%}.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px;text-align:center}
 .stat b{display:block;font-size:18px}.stat span{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
 .audit{display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:#12241b;border:1px solid #1f5c40;border-radius:8px;padding:8px 12px;margin-top:12px;font-size:13px}
 .audit b{color:var(--grn);letter-spacing:.04em}.audit .fail{color:var(--red)}
@@ -64,3 +64,14 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 td:first-child{white-space:nowrap}
 .mover div{white-space:nowrap;overflow:hidden}
 td:nth-child(2){min-width:190px}
+
+.evidence{margin:14px 0;padding:14px 16px;border:1px solid #2a3348;border-radius:12px;background:#101624}
+.evidence .formula{margin:0 0 12px;font-size:15px;line-height:1.45}
+.acctbar{display:flex;height:44px;border-radius:8px;overflow:hidden;margin-bottom:12px}
+.acctbar .seg{display:flex;flex-direction:column;align-items:center;justify-content:center;color:#0b0f18;min-width:0}
+.acctbar .seg b{font-size:17px;line-height:1}
+.acctbar .seg span{font-size:10px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.acctbar .ranked{background:#e8b33d}.acctbar .live{background:#5b8dd9}.acctbar .aside{background:#8a93a6}
+.evidence .never{margin:0 0 8px;color:#f0a6b8;line-height:1.45}
+.evidence .scarcity{margin:0;color:#c8d2e4;line-height:1.45}
+.scalefoot{margin:18px 0 8px;padding-top:10px;border-top:1px solid #2a3348;color:#93a3bd;font-size:12px;text-align:center;letter-spacing:.03em}
