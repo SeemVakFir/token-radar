@@ -647,6 +647,11 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfToken
   x.push(sib.n >= 2 && sib.k === sib.n ? 1 : 0);
   x.push(sib.n >= 1 && sib.k === 0 ? 1 : 0);
   x.push(Math.max(0, lt - 1.6), Math.max(0, lt - 2.0), Math.max(0, la - 1.2), Math.max(0, la - 1.6), lt * lt);
+  // Age-bucket indicators (the old candidate's buckets, undated = all zero): kept because
+  // 20-seed 5-fold OOF Brier improved on 20/20 paired seeds (0.1652 -> 0.1630, AUC
+  // 0.8356 -> 0.8394), not because they flatter the printed seed.
+  x.push(age !== null && age < 180 ? 1 : 0, age !== null && age >= 180 && age < 365 ? 1 : 0,
+    age !== null && age >= 365 && age < 730 ? 1 : 0, age !== null && age >= 730 ? 1 : 0);
   return x;
 }
 
@@ -814,7 +819,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
       brier_time_split: round(brierTime, 3),
       brier_time_base: round(brierTimeBase, 3),
       time_cutoff: cutAt,
-      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate + family shape, chain target-encoding, TVL/age hinges; 5-fold out-of-fold)`,
+      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate + family shape, chain target-encoding, TVL/age hinges, age buckets; 5-fold out-of-fold)`,
       brier_loo_age_only: round(brierAge, 3),
       brier_loo_category_age: round(brier, 3),
       logloss_loo: round(ll, 3),

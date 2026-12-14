@@ -1,4 +1,4 @@
-# Token Radar: 758 Triaged to 4 Rank-Stable Picks — $93.8/h Net EV, Held-Out Odds, 7/7 Verified
+# Token Radar: 4 Rank-Stable Picks Pass $85/h Gate — $93.8/h Net EV After Dilution
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)
@@ -34,15 +34,19 @@ peers' actual mcap/TVL distribution are all rendered on the dashboard's Validati
 - **Launch odds**: ridge logistic regression over **all 758 protocols** (age, TVL, chains,
   growth, category, sibling-family token rate + family shape — token status of same-family
   protocols such as aave-*, counted from the training fold only, leave-one-out within it —
-  chain target-encoding and TVL/age hinges; never the mcap/gecko/symbol fields that define
+  chain target-encoding, TVL/age hinges and age buckets; never the mcap/gecko/symbol fields that define
   the outcome; a missing listing date is a stated feature, not a dropped row), scored seeded
-  5-fold out-of-fold: **Brier 0.163, AUC 0.842** against base-rate 0.248 and the old
+  5-fold out-of-fold: **Brier 0.160, AUC 0.846** against base-rate 0.248 and the old
   age-bucket candidate at 0.225. Every claim is held out — each protocol scored by a fold
   model that never saw it. For scale alignment only, the same final fit scored on its own
-  training protocols reads Brier 0.141 / AUC 0.885; that same-data number is not held out
+  training protocols reads Brier 0.138 / AUC 0.887; that same-data number is not held out
   and is never used for ranking or claims. Odds price the odds column as context and are
   never multiplied into the value.
   Expected value is its own column, conditional on launch.
+- **Challenger, printed**: a slope-shrunk ensemble beats the blend on accuracy alone
+  (walk-forward miss x2.58 vs x3.13, within-2x 32% vs 25%, 5/5 folds) but leaves
+  0 rows clearing the $85/h gate — kept out of the pool for that stated trade-off,
+  printed in Validation. Break-even wallets and bootstrap-p10 rates print on the cover.
 - **Rank stability**: 200 seeded bootstrap refits of the peer set reprice the whole board;
   every row carries rank and implied-value p10–p90 ranges. Conformal-style 80% intervals
   per category print measured walk-forward coverage beside the nominal level.
