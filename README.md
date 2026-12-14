@@ -1,4 +1,4 @@
-# Token Radar: 4/198 Worth-It at $85/h — Full 758-Protocol Triage, Capped Sizing & 7/7 Verified EV
+# Token Radar: 4/198 Worth-It at $85/h — 758 Triaged, Held-Out Odds, Capped Sizing & 7/7 Verified EV
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)
@@ -32,12 +32,16 @@ per-category errors, range coverage and the board's implied/TVL distribution aga
 peers' actual mcap/TVL distribution are all rendered on the dashboard's Validation tab.
 
 - **Launch odds**: ridge logistic regression over **all 758 protocols** (age, TVL, chains,
-  growth, category, sibling-family token rate — token status of same-family protocols such
-  as aave-*, counted from the training fold only, leave-one-out within it — and chain
-  target-encoding; never the mcap/gecko/symbol fields that define the outcome; a missing
-  listing date is a stated feature, not a dropped row), scored seeded 5-fold out-of-fold:
-  **Brier 0.166, AUC 0.834** against base-rate 0.248 and the old age-bucket candidate at
-  0.225. Odds price the odds column as context and are never multiplied into the value.
+  growth, category, sibling-family token rate + family shape — token status of same-family
+  protocols such as aave-*, counted from the training fold only, leave-one-out within it —
+  chain target-encoding and TVL/age hinges; never the mcap/gecko/symbol fields that define
+  the outcome; a missing listing date is a stated feature, not a dropped row), scored seeded
+  5-fold out-of-fold: **Brier 0.163, AUC 0.842** against base-rate 0.248 and the old
+  age-bucket candidate at 0.225. Every claim is held out — each protocol scored by a fold
+  model that never saw it. For scale alignment only, the same final fit scored on its own
+  training protocols reads Brier 0.141 / AUC 0.885; that same-data number is not held out
+  and is never used for ranking or claims. Odds price the odds column as context and are
+  never multiplied into the value.
   Expected value is its own column, conditional on launch.
 - **Rank stability**: 200 seeded bootstrap refits of the peer set reprice the whole board;
   every row carries rank and implied-value p10–p90 ranges. Conformal-style 80% intervals

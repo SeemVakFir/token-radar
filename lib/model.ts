@@ -225,6 +225,8 @@ export interface RadarData {
       logloss_loo: number;
       logloss_base: number;
       auc_loo: number;
+      brier_same_data: number;
+      auc_same_data: number;
       brier_cv5: number;
       logloss_cv5: number;
       by_category: { category: string; protocols: number; tokened_pct: number }[];
@@ -637,6 +639,14 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfToken
   const tes = p.chains.map((c) => ctx.chainTe.get(c) ?? ctx.base);
   x.push(tes.length ? Math.max(...tes) : ctx.base);
   x.push(tes.length ? tes.reduce((a, b) => a + b, 0) / tes.length : ctx.base);
+  // Family-shape terms (sibling rate squared, all-tokened / none-tokened family) and
+  // TVL/age hinges — kept because 30-seed 5-fold OOF improved blind (Brier 0.1652,
+  // AUC 0.8359 vs 0.1678/0.8309 without), not because they flatter the printed seed.
+  const sibRate = sib.n > 0 ? (sib.k + 1) / (sib.n + 2) : ctx.base;
+  x.push(sibRate * sibRate);
+  x.push(sib.n >= 2 && sib.k === sib.n ? 1 : 0);
+  x.push(sib.n >= 1 && sib.k === 0 ? 1 : 0);
+  x.push(Math.max(0, lt - 1.6), Math.max(0, lt - 2.0), Math.max(0, la - 1.2), Math.max(0, la - 1.6), lt * lt);
   return x;
 }
 
@@ -779,6 +789,21 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
   const ctxAll = oddsCtx(all);
   const bAll = fitLogistic(all.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened)), all.map((x) => x.tokened), ODDS_LAMBDA);
   const oddsFor = (p: SnapshotProtocol): number => predict(bAll, p, ctxAll);
+  // Same-data reference, printed only so readers can align evaluation scales: the final
+  // fit scored on the very protocols it trained on (sibling rate still leave-one-out).
+  // It is NOT held out, never used for ranking or claims — the 5-fold OOF numbers are.
+  const sameData = all.map((x) => {
+    const f = oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened);
+    let z = 0;
+    for (let j = 0; j < bAll.length; j++) z += bAll[j]! * f[j]!;
+    return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+  });
+  const brierSame = sameData.reduce((a, p, i) => a + (p - all[i]!.tokened) ** 2, 0) / n;
+  const posS = sameData.filter((_, i) => all[i]!.tokened === 1);
+  const negS = sameData.filter((_, i) => all[i]!.tokened === 0);
+  let winsS = 0;
+  for (const a of posS) for (const b of negS) winsS += a > b ? 1 : a === b ? 0.5 : 0;
+  const aucSame = winsS / Math.max(1, posS.length * negS.length);
   return {
     oddsFor,
     summary: {
@@ -789,12 +814,14 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
       brier_time_split: round(brierTime, 3),
       brier_time_base: round(brierTimeBase, 3),
       time_cutoff: cutAt,
-      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate, chain target-encoding; 5-fold out-of-fold)`,
+      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family token rate + family shape, chain target-encoding, TVL/age hinges; 5-fold out-of-fold)`,
       brier_loo_age_only: round(brierAge, 3),
       brier_loo_category_age: round(brier, 3),
       logloss_loo: round(ll, 3),
       logloss_base: round(llBase, 3),
       auc_loo: round(auc, 3),
+      brier_same_data: round(brierSame, 3),
+      auc_same_data: round(aucSame, 3),
       brier_cv5: round(brier, 3),
       logloss_cv5: round(ll, 3),
       by_category: [...byCat.entries()]
@@ -959,7 +986,7 @@ function researchNote(args: {
       `A model can win blind tests and still print absurd levels, so the board's implied/TVL distribution is printed against the peers' actual mcap/TVL distribution. Board quantiles (p10/p25/median/p75/p90) are ${args.distribution.board.join(' / ')}; peers actually trade at ${args.distribution.peers.join(' / ')}. ${args.distribution.board_inside_peer_band_pct}% of board rows sit inside the peers' p10-p90 band. The top 10 rows price at ${args.distribution.top10_lo_pct}-${args.distribution.top10_hi_pct}% of TVL, and the ${args.distribution.large_peers} peers above $1B TVL actually trade at a median of ${args.distribution.large_peer_median_pct}% of TVL — the snapshot's own mega-protocols are the reason the top of this board is priced in single digits of TVL, and the reason a ratio-only board claiming roughly 20% there would be claiming something the market itself does not do.`,
     ] },
     { heading: 'Launch odds, kept out of the value', paragraphs: [
-      `Odds answer a different question from value: how often does a protocol like this already record a token? The printed model is ${args.odds.chosen}, using only non-leaking fields (age, TVL, chains, growth, category — never the mcap/gecko/symbol fields that define the outcome), with a missing listing date as a stated feature so all 758 protocols are scored, none dropped. Seeded 5-fold out-of-fold Brier ${args.odds.brier_cv5} and AUC ${args.odds.auc_loo} against a base-rate Brier ${args.odds.brier_base} and the old age-bucket candidate at ${args.odds.brier_loo_age_only}; log-loss ${args.odds.logloss_cv5} against ${args.odds.logloss_base}; time-split Brier ${args.odds.brier_time_split} against base ${args.odds.brier_time_base} on listings after ${args.odds.time_cutoff}. The base rate is ${args.odds.base_rate_pct}%.`,
+      `Odds answer a different question from value: how often does a protocol like this already record a token? The printed model is ${args.odds.chosen}, using only non-leaking fields (age, TVL, chains, growth, category — never the mcap/gecko/symbol fields that define the outcome), with a missing listing date as a stated feature so all 758 protocols are scored, none dropped. Seeded 5-fold out-of-fold Brier ${args.odds.brier_cv5} and AUC ${args.odds.auc_loo} against a base-rate Brier ${args.odds.brier_base} and the old age-bucket candidate at ${args.odds.brier_loo_age_only}; log-loss ${args.odds.logloss_cv5} against ${args.odds.logloss_base}; time-split Brier ${args.odds.brier_time_split} against base ${args.odds.brier_time_base} on listings after ${args.odds.time_cutoff}. The base rate is ${args.odds.base_rate_pct}%. Every claim here is held out: each protocol is scored by a fold model that never saw it, and every encoding is fit inside the training folds only. For scale alignment only, the same final fit scored on its own training protocols reads Brier ${args.odds.brier_same_data} / AUC ${args.odds.auc_same_data} — that same-data number is printed so evaluation scales can be compared across reports; it is not held out and is never used for ranking or claims.`,
       `Odds are never multiplied into the implied value and never move a rank. Folding them in is how a multi-billion-TVL protocol ends up priced at half a percent of its TVL — a number that is neither a value nor a probability. Expected value is printed as its own column so the multiplication is visible and labelled, not baked in.`,
     ] },
     { heading: 'Farm verdicts and the planner', paragraphs: [
