@@ -1,4 +1,4 @@
-# Token Radar: Top 4 Rows Clear $85/h ($88–100/h) — 758 Triaged, Held-Out Odds & 7/7 Verified EV
+# Token Radar: 758 Triaged to 4 Rank-Stable Picks — $93.8/h Net EV, Held-Out Odds, 7/7 Verified
 
 [![make.fun](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/SeemVakFir/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01)
