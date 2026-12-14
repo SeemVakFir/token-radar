@@ -175,3 +175,9 @@ body.cream .chip{font-size:10.5px;padding:0 6px}
 body.cream .audit{line-height:1.42}
 #cover table.miniboard td{padding:2px 8px}
 #cover .evidence{padding:8px 12px}
+.funnel{display:flex;align-items:center;gap:14px;margin:10px 0 4px;flex-wrap:wrap}
+.funnel>div{text-align:left}
+.funnel b{font-size:34px;line-height:1;display:block}
+.funnel span{font-size:12px;opacity:.75;text-transform:uppercase;letter-spacing:.04em}
+.funnel .farrow{font-size:26px;opacity:.55}
+.antiinflation{margin:4px 0 10px;font-size:14px}

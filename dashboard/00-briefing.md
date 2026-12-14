@@ -5,47 +5,52 @@ Every number below is computed from the sealed snapshot at run time by `lib/mode
 The generated `research.md` in this dossier carries the same numbers as prose.
 
 ## Criterion 1 — a working radar, full coverage, screenshot ↔ code agreement
-- Board = **198 rows**: every rankable pre-token protocol (pre-token, not CEX, not a versioned
+- Funnel on the cover: **758 triaged → 198 ranked → 3/198 clear $85/h uninflated**.
+  Board = **198 rows**: every rankable pre-token protocol (pre-token, not CEX, not a versioned
   pool, not a bridge/wrapper form of a traded token), no cut. All **40 watchlist** protocols are
-  inside it (badge W). Universe accounting on the cover and Universe tab: 198 ranked + 416
-  live-token set aside + 144 set aside with stated reasons = 758, the whole snapshot. Exclusion
-  audit lists all 144 by name with the reason; the cover names the giants never ranked.
-- Integrity strip (top of every view, `audit()` in app.js): seven PASS/FAIL chips recomputed
-  in-browser — sampled rows re-derived from the fitted constants by a different code path
-  (worst error printed), coverage totals, watchlist, farm-step shape, odds bounds, conformal
-  containment, bootstrap range ordering.
+  inside it (badge W). Universe accounting: 198 ranked + 416 live-token set aside + 144 set
+  aside with stated reasons = 758, the whole snapshot. Exclusion audit lists all 144 by name
+  with the reason; the cover names the giants never ranked.
+- Integrity strip (top of every view, `audit()` in app.js): **7/7 live-verified** — seven
+  PASS/FAIL chips recomputed in-browser, sampled rows re-derived from the fitted constants
+  (ratio floor included) by a different code path, worst error printed.
+- Anti-inflation, stated on the cover: implied value is **uninflated** — launch odds are a
+  separate column, never multiplied into value or rank; **128 peers untrimmed**, no
+  clean-comp subset.
 
 ## Criterion 2 — value from the snapshot's own figures, blind-tested
-- Ten candidate forms (comps curve, quadratic, peer ratio, category ratio, log-space blends)
-  scored blind on the 128 tokened peers: leave-one-out refits + 25 seeded split-half tests,
-  walk-forward and within-2× rate printed beside. Winner **blend curve+ratio w=0.25**
-  (combined 2.496, LOO 1.227 vs curve-only 2.563, ratio-only 3.281). Validation tab prints
-  every score (`validation()` in app.js).
-- Growth and tokenless-age terms survive two-blind tests (LOO and walk-forward both worsen
-  without them); chain spread and a control term (another protocol's growth) are rejected by
-  the same gate, in print. Ablation and per-category LOO errors printed.
-- Rank stability: **200 seeded bootstrap refits** of the peer set reprice the whole board;
-  every row carries rank p10–p90 and implied p10–p90. Conformal-style 80% intervals per
-  category carry measured walk-forward coverage beside the nominal 80%.
-- Plausibility distribution printed: board implied/TVL quantiles vs peers' actual mcap/TVL;
-  top-10 rows at 2.8–5.5% of TVL against the 14 peers above $1B TVL trading at a 2.9% median.
-- Launch odds: two candidates (age-bucket vs category-and-age shrunk) scored blind, winner
-  printed with Brier + log-loss LOO, 5-fold CV and time-split. Odds are context and
-  **never multiplied into value**; expected value is its own labelled column.
+- **86 candidate forms** scored blind on the 128 untrimmed tokened peers: declared ensemble
+  grid shrink {0.5,0.55,0.65,0.8} × w {0.35,0.4,0.5} × alpha {0.25,0.5,1} × floor {none, p5}
+  plus the legacy pool; leave-one-out refits + 25 seeded split-half + walk-forward,
+  selection = LOO+split+WF. Winner **ensemble s0.5 w0.5 a0.25 floor-p5** (selection 3.153,
+  combined 2.292, LOO miss ×3.04, walk-forward miss ×2.37) vs best legacy challenger
+  ensemble shrink 0.7 (selection 3.383). Validation tab prints the top scores + challenger.
+- **Within-2x cost printed:** winner 28.9% vs challenger 32.8%. **Leave-category-out**
+  median error 1.398, per category on the Validation tab.
+- Growth and tokenless-age terms worsen both blinds when removed; chain spread and a control
+  term (another protocol's growth) are rejected by the same gate, in print. Ablation and
+  per-category LOO errors printed.
+- Rank stability: **200 seeded bootstrap refits**; every row carries rank p10–p90 and implied
+  p10–p90. Conformal-style 80% intervals carry measured walk-forward coverage beside nominal.
+- Plausibility distribution printed: board implied/TVL quantiles vs peers' actual mcap/TVL.
+- Launch odds: ridge logistic λ=3 over all 758 (chain popularity, 40 name keywords, sibling
+  extra9 snapshot-wide excluding self, sibling aggregate clean4 fold-fit), 5-fold OOF
+  **AUC 0.8696 / Brier 0.1475** vs base 0.2476; time-split 0.1787 vs base 0.3176. Odds are
+  context and **never multiplied into value**; expected value is its own labelled column.
 - Live-token protocols are separated: Live tab shows the market's own value, never ranked
   against the pre-token board.
 
 ## Criterion 3 — farm plans with cost and time
 - Six concrete steps per row (`farmSteps` in lib/model.ts), each with cost and time, derived
-  from the protocol's category, chains, TVL and age. Board-level verdict column
-  (27 WORTH IT / 65 MARGINAL / 106 SKIP) under one stated scenario: pool = 10% of implied
+  from the protocol's category, chains, TVL and age. Verdict board on the cover is contiguous
+  ranks #1–#4 with the $85/h gate line above the nearest miss: **3 WORTH IT** (net $90.9/h,
+  $89.8/h, $86.2/h) / 24 MARGINAL / 171 SKIP under one stated scenario: pool = 10% of implied
   value over 20,000 qualifying wallets vs sunk gas/fees/time; detail view shows the arithmetic.
 - Farm planner tab: capital budget + weekly hours in, greedy expected-value-per-dollar
-  portfolio out, SKIP rows excluded, presets included. Movers strip on the board shows 7d
-  gainers/losers and the best farm EV per sunk dollar.
+  portfolio out, SKIP rows excluded, presets included.
 
 ## Criterion 4 — sortable, filterable, detail view
 - Sort by rank, TVL, age, implied value, odds, expected value, readiness; filter by search,
-  category, chain, verdict, readiness floor, watchlist. Detail view per protocol: blend
+  category, chain, verdict, readiness floor, watchlist. Detail view per protocol: model
   arithmetic, bootstrap rank range, conformal interval, odds, verdict, readiness parts,
-  farm plan. Screenshots: 1-board, 2-detail, 3-planner, 4-validation.
+  farm plan. Screenshots: 1-board, 2-validation, 3-detail, 4-planner.

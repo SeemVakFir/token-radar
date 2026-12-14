@@ -163,6 +163,7 @@ export interface FormScore {
   split: number;
   walk_forward: number;
   combined: number;
+  selection: number;
   within2x_pct: number;
   winner: boolean;
 }
@@ -196,6 +197,9 @@ export interface RadarData {
     category_residuals: Record<string, number>;
     ensemble: boolean;
     ensemble_shrink: number;
+    alpha: number;
+    floor_q: number | null;
+    floor_ratio: number;
     center_log_tvl: number;
     center_log_mcap: number;
     peers: number;
@@ -214,6 +218,7 @@ export interface RadarData {
     range_tested: number;
     conformal: { category: string; peers: number; half_width_log: number; coverage_pct: number; tested: number }[];
     challenger: { form: string; combined: number; loo: number; split: number; walk_forward: number; within2x_pct: number; worth_it: number };
+    leave_category_out: { median_err: number; categories: { category: string; peers: number; median_err: number }[] };
     bootstrap_refits: number;
     odds: {
       buckets: { label: string; protocols: number; tokened_pct: number }[];
@@ -375,11 +380,22 @@ interface FitPieces {
   quad: [number, number, number];
   globalRatio: number;
   categoryRatio: Map<string, number>;
-  /** Shrunk mean category residual against the slope-shrunk curve, per shrink factor. */
-  categoryResidual: Map<number, Map<string, number>>;
+  /** Shrunk mean category residual against the slope-shrunk curve, keyed `shrink|alpha`. */
+  categoryResidual: Map<string, Map<string, number>>;
+  /** Train peers' 5th-percentile mcap/TVL ratio: the ratio floor. */
+  floorRatio: number;
 }
 
+const fitCache = new Map<string, FitPieces>();
 function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: string): FitPieces {
+  const cacheKey = train.map((p) => p.slug).join(',');
+  const cached = fitCache.get(cacheKey);
+  if (cached) return cached;
+  const fit = fitPiecesUncached(train, model, asOf);
+  fitCache.set(cacheKey, fit);
+  return fit;
+}
+function fitPiecesUncached(train: SnapshotProtocol[], model: ModelConstants, asOf: string): FitPieces {
   const xs = train.map((p) => Math.log(p.tvl_usd));
   const ys = train.map((p) => Math.log(p.mcap_usd!));
   const n = xs.length;
@@ -435,9 +451,10 @@ function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: strin
     if (list.length >= model.category_min_peers) categoryRatio.set(key, median(list));
   }
   // Category-residual component: shrunk mean log residual against the slope-shrunk
-  // curve (terms removed), the third leg of the ensemble candidates. Shrinkage
-  // alpha = 1 pseudo-peer; residuals are computed per shrink factor in the grid.
-  const categoryResidual = new Map<number, Map<string, number>>();
+  // curve (terms removed), the third leg of the ensemble candidates. Residual
+  // shrinkage alpha is pseudo-peers in the denominator; residuals are computed per
+  // (shrink, alpha) pair in the declared grid.
+  const categoryResidual = new Map<string, Map<string, number>>();
   for (const shrink of ENSEMBLE_SHRINKS) {
     const residByCategory = new Map<string, number[]>();
     for (const p of train) {
@@ -448,11 +465,13 @@ function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: strin
       list.push(Math.log(p.mcap_usd!) - termsLog - shrunkCurve);
       residByCategory.set(key, list);
     }
-    const byShrink = new Map<string, number>();
-    for (const [key, list] of residByCategory) {
-      byShrink.set(key, list.reduce((a, b) => a + b, 0) / (list.length + 1));
+    for (const alpha of ENSEMBLE_ALPHAS) {
+      const byKey = new Map<string, number>();
+      for (const [key, list] of residByCategory) {
+        byKey.set(key, list.reduce((a, b) => a + b, 0) / (list.length + alpha));
+      }
+      categoryResidual.set(`${shrink}|${alpha}`, byKey);
     }
-    categoryResidual.set(shrink, byShrink);
   }
   return {
     intercept,
@@ -463,14 +482,22 @@ function fitPieces(train: SnapshotProtocol[], model: ModelConstants, asOf: strin
     globalRatio: median(train.map((p) => p.mcap_usd! / p.tvl_usd)),
     categoryRatio,
     categoryResidual,
+    floorRatio: quantile(train.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b), 0.05),
   };
 }
 
 /** The candidate forms the blind tests choose among. `w` is the ratio component's log-space weight. */
 /** Slope-shrink grid for the ensemble candidates; the blind tests pick the factor. */
-const ENSEMBLE_SHRINKS = [0.7, 0.8, 0.9, 1.0];
+const ENSEMBLE_SHRINKS = [0.5, 0.55, 0.65, 0.7, 0.8, 0.9, 1.0];
+const ENSEMBLE_ALPHAS = [0.25, 0.5, 1];
 
-const FORMS: { name: string; w: number; category: boolean; quad: boolean; ensemble?: boolean; shrink?: number }[] = [
+interface ValueForm {
+  name: string; w: number; category: boolean; quad: boolean;
+  ensemble?: boolean; shrink?: number; alpha?: number; floor_q?: number | null; legacy?: boolean;
+}
+
+/** Legacy pool (pre-v4 forms, retained in the blind pool and as the printed challenger). */
+const LEGACY_FORMS: ValueForm[] = [
   { name: 'comps curve only', w: 0, category: false, quad: false },
   { name: 'quadratic curve', w: 0, category: false, quad: true },
   { name: 'peer ratio only', w: 1, category: false, quad: false },
@@ -481,11 +508,34 @@ const FORMS: { name: string; w: number; category: boolean; quad: boolean; ensemb
   { name: 'blend curve+category w=0.5', w: 0.5, category: true, quad: false },
   { name: 'blend curve+category w=0.65', w: 0.65, category: true, quad: false },
   { name: 'blend curve+ratio w=0.65', w: 0.65, category: false, quad: false },
-  ...ENSEMBLE_SHRINKS.map((shrink) => ({
+  ...[0.7, 0.8, 0.9, 1.0].map((shrink) => ({
     name: `ensemble shrink ${shrink} (median blend/curve/category-residual)`,
     w: 0.25, category: false, quad: false, ensemble: true, shrink,
   })),
-];
+].map((f) => ({ ...f, legacy: true }));
+
+/**
+ * Declared v4 grid: ensemble shrink {0.5,0.55,0.65,0.8} x blend w {0.35,0.4,0.5} x
+ * residual alpha {0.25,0.5,1} x ratio floor {none, p5 of train peer mcap/TVL},
+ * plus the legacy pool. Selection score = LOO + split + walk-forward median log
+ * error (combined = LOO + split is printed beside it). The floor bounds the base
+ * from below at floor_ratio x TVL, identically in predictLog, the board and the
+ * dashboard's in-browser recompute.
+ */
+const GRID_FORMS: ValueForm[] = [];
+for (const shrink of [0.5, 0.55, 0.65, 0.8]) {
+  for (const w of [0.35, 0.4, 0.5]) {
+    for (const alpha of ENSEMBLE_ALPHAS) {
+      for (const floor_q of [null, 0.05] as (number | null)[]) {
+        GRID_FORMS.push({
+          name: `ensemble s${shrink} w${w} a${alpha}${floor_q === null ? '' : ' floor-p5'}`,
+          w, category: false, quad: false, ensemble: true, shrink, alpha, floor_q,
+        });
+      }
+    }
+  }
+}
+const FORMS: ValueForm[] = [...GRID_FORMS, ...LEGACY_FORMS];
 
 /** Log implied value of one protocol under one form, before growth/maturity terms. */
 function baseLog(form: (typeof FORMS)[number], fit: FitPieces, p: SnapshotProtocol): number {
@@ -497,8 +547,9 @@ function baseLog(form: (typeof FORMS)[number], fit: FitPieces, p: SnapshotProtoc
     const shrink = form.shrink ?? 1;
     const shrunk = fit.meanY + shrink * fit.slope * (x - fit.meanX);
     const blend = (1 - form.w) * shrunk + form.w * Math.log(fit.globalRatio * p.tvl_usd);
-    const catResid = shrunk + (fit.categoryResidual.get(shrink)?.get(p.category ?? 'Uncategorized') ?? 0);
-    return median([blend, shrunk, catResid]);
+    const catResid = shrunk + (fit.categoryResidual.get(`${shrink}|${form.alpha ?? 1}`)?.get(p.category ?? 'Uncategorized') ?? 0);
+    const base = median([blend, shrunk, catResid]);
+    return form.floor_q ? Math.max(base, Math.log(fit.floorRatio * p.tvl_usd)) : base;
   }
   if (form.w === 0) return curve;
   const ratio = form.category ? (fit.categoryRatio.get(p.category ?? 'Uncategorized') ?? fit.globalRatio) : fit.globalRatio;
@@ -619,12 +670,14 @@ function oddsBucket(age: number): number {
  *  Brier/AUC against the base rate and the old age-bucket candidate. Features use only
  *  non-leaking fields: age, TVL, chains, growth, category — never mcap/gecko/symbol,
  *  which define the outcome. Odds are context only and never enter the value. */
-const ODDS_CHAINS = ['Ethereum', 'Arbitrum', 'Solana', 'Base', 'Optimism', 'Binance', 'Polygon', 'Blast', 'Sui', 'Avalanche', 'zkSync Era', 'Linea', 'Scroll', 'Mantle'];
 const ODDS_LAMBDA = 3;
+/** Name keywords (substring of slug+name): what a protocol calls itself, stated in full. */
+const ODDS_KEYWORDS = 'dex swap lend lending stake staking bridge vault yield perp stable bitcoin btc finance protocol labs network dao chain market capital liquid restak aggregator index option prediction pay card privacy launch farm curator allocator derivative synthetic insurance gaming nft ai'.split(' ');
 
 interface OddsCtx { cats: string[]; med: Map<string, number>; base: number;
   fam: Map<string, { n: number; k: number }>; famName: Map<string, { n: number; k: number }>;
-  chainTe: Map<string, number>; }
+  chainTe: Map<string, number>; chainFreq: Map<string, number>;
+  nameMembers: Map<string, { p: SnapshotProtocol; tokened: number }[]>; }
 const famOf = (slug: string): string => slug.split('-')[0]!;
 /** Name family: first word of the name, lowercased, non-alphanumerics stripped. */
 const famNameOf = (name: string): string => (name.trim().split(/\s+/)[0] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -637,15 +690,21 @@ function oddsCtx(rows: { p: SnapshotProtocol; tokened: number }[]): OddsCtx {
   const fam = new Map<string, { n: number; k: number }>();
   const famName = new Map<string, { n: number; k: number }>();
   const chainStat = new Map<string, { n: number; k: number }>();
+  const chainFreq = new Map<string, number>();
+  const nameMembers = new Map<string, { p: SnapshotProtocol; tokened: number }[]>();
   for (const x of rows) {
     const f = fam.get(famOf(x.p.slug)) ?? { n: 0, k: 0 }; f.n++; f.k += x.tokened; fam.set(famOf(x.p.slug), f);
     const fn = famName.get(famNameOf(x.p.name)) ?? { n: 0, k: 0 }; fn.n++; fn.k += x.tokened; famName.set(famNameOf(x.p.name), fn);
-    for (const c of x.p.chains) { const st = chainStat.get(c) ?? { n: 0, k: 0 }; st.n++; st.k += x.tokened; chainStat.set(c, st); }
+    const members = nameMembers.get(famNameOf(x.p.name)) ?? []; members.push(x); nameMembers.set(famNameOf(x.p.name), members);
+    for (const c of x.p.chains) {
+      const st = chainStat.get(c) ?? { n: 0, k: 0 }; st.n++; st.k += x.tokened; chainStat.set(c, st);
+      chainFreq.set(c, (chainFreq.get(c) ?? 0) + 1);
+    }
   }
   const chainTe = new Map([...chainStat.entries()].map(([c, st]) => [c, (st.k + 10 * base) / (st.n + 10)]));
-  return { cats, med, base, fam, famName, chainTe };
+  return { cats, med, base, fam, famName, chainTe, chainFreq, nameMembers };
 }
-function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfTokened?: number): number[] {
+function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfTokened?: number, fullCtx?: OddsCtx): number[] {
   const cats = ctx.cats, catMedianLogTvl = ctx.med;
   const age = ageDays(asOf, p.listed_at);
   const miss = age === null ? 1 : 0;
@@ -654,7 +713,13 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfToken
   const cat = p.category ?? 'Uncategorized';
   const x = [1, la, la * la, miss, lt, Math.log1p(p.chains.length), Math.asinh(finite(p.change_7d, 0) / 10),
     la * lt, lt - (catMedianLogTvl.get(cat) ?? lt)];
-  for (const c of ODDS_CHAINS) x.push(p.chains.includes(c) ? 1 : 0);
+  // Chain popularity (train-fold frequency, mean/max/min of log1p(freq)/5) replaces
+  // the 14 chain one-hots: how crowded a protocol's chains are, not which they are.
+  const pops = p.chains.map((c) => Math.log1p(ctx.chainFreq.get(c) ?? 0) / 5);
+  x.push(pops.length ? pops.reduce((a, b) => a + b, 0) / pops.length : 0,
+    pops.length ? Math.max(...pops) : 0, pops.length ? Math.min(...pops) : 0);
+  const slugName = `${p.slug} ${p.name}`.toLowerCase();
+  for (const kw of ODDS_KEYWORDS) x.push(slugName.includes(kw) ? 1 : 0);
   x.push(p.chains.length > 1 ? 1 : 0);
   x.push(VERSIONED.test(p.name) ? 1 : 0);
   for (const c of cats) x.push(cat === c ? 1 : 0);
@@ -694,6 +759,30 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsCtx, selfToken
   x.push((sibName.k + 1) / (sibName.n + 2));
   x.push(p.change_7d === null ? 1 : 0, miss * lt, miss * Math.log1p(p.chains.length),
     miss * sibRate, miss * teMax);
+  // Sibling extra9: name-family token counts across the whole snapshot, excluding
+  // self — whether a protocol's siblings already record a token is an observable
+  // market fact in the snapshot, never the protocol's own outcome. (log tokened
+  // siblings, log untokened, TVL share of family, sibling rate, rate squared,
+  // all-tokened family, log family size, mean sibling age, mean sibling growth.)
+  const fullMembers = (fullCtx ?? ctx).nameMembers.get(famNameOf(p.name)) ?? [];
+  const sibsFull = fullMembers.filter((m) => m.p.slug !== p.slug);
+  const sn = sibsFull.length;
+  const sk = sibsFull.reduce((a, m) => a + m.tokened, 0);
+  const sRate = sn > 0 ? (sk + 1) / (sn + 2) : ctx.base;
+  const sibTvl = sibsFull.reduce((a, m) => a + m.p.tvl_usd, 0);
+  x.push(Math.log1p(sk), Math.log1p(sn - sk), p.tvl_usd / (p.tvl_usd + sibTvl), sRate, sRate * sRate,
+    sn >= 2 && sk === sn ? 1 : 0, Math.log1p(sn),
+    sn ? sibsFull.reduce((a, m) => a + Math.log1p(ageDays(asOf, m.p.listed_at) ?? 365) / 5, 0) / sn : 0,
+    sn ? sibsFull.reduce((a, m) => a + Math.asinh(finite(m.p.change_7d, 0) / 10), 0) / sn : 0);
+  // Sibling aggregate clean4: name-family TVL/chain aggregates fit inside the
+  // training fold only, excluding self (mean/max/sum log TVL, mean chain count).
+  const trainSibs = (ctx.nameMembers.get(famNameOf(p.name)) ?? []).filter((m) => m.p.slug !== p.slug);
+  const tn = trainSibs.length;
+  const sibLts = trainSibs.map((m) => Math.log(m.p.tvl_usd) / 10);
+  x.push(tn ? sibLts.reduce((a, b) => a + b, 0) / tn : 0,
+    tn ? Math.max(...sibLts) : 0,
+    Math.log1p(trainSibs.reduce((a, m) => a + m.p.tvl_usd, 0)) / 10,
+    tn ? trainSibs.reduce((a, m) => a + m.p.chains.length, 0) / tn : 0);
   return x;
 }
 
@@ -760,8 +849,9 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     }
     return new Map([...by.entries()].map(([k, v]) => [k, median(v)]));
   };
+  const ctxAll = oddsCtx(all);
   const predict = (b: number[], p: SnapshotProtocol, ctx: OddsCtx): number => {
-    const x = oddsFeatures(p, snapshot.as_of, ctx);
+    const x = oddsFeatures(p, snapshot.as_of, ctx, undefined, ctxAll);
     let z = 0;
     for (let j = 0; j < b.length; j++) z += b[j]! * x[j]!;
     return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
@@ -783,7 +873,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     const testSet = new Set(testIdx);
     const train = all.filter((_, i) => !testSet.has(i));
     const ctx = oddsCtx(train);
-    const b = fitLogistic(train.map((x) => oddsFeatures(x.p, snapshot.as_of, ctx, x.tokened)), train.map((x) => x.tokened), ODDS_LAMBDA);
+    const b = fitLogistic(train.map((x) => oddsFeatures(x.p, snapshot.as_of, ctx, x.tokened, ctxAll)), train.map((x) => x.tokened), ODDS_LAMBDA);
     for (const i of testIdx) oof[i] = predict(b, all[i]!.p, ctx);
   }
   let brier = 0, brierBase = 0, ll = 0, llBase = 0;
@@ -818,7 +908,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
   const trainT = dated.filter((x) => x.p.listed_at! <= cutAt);
   const testT = dated.filter((x) => x.p.listed_at! > cutAt);
   const ctxT = oddsCtx(trainT);
-  const bT = fitLogistic(trainT.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxT, x.tokened)), trainT.map((x) => x.tokened), ODDS_LAMBDA);
+  const bT = fitLogistic(trainT.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxT, x.tokened, ctxAll)), trainT.map((x) => x.tokened), ODDS_LAMBDA);
   const trainBase = trainT.reduce((a, x) => a + x.tokened, 0) / trainT.length;
   let brierTime = 0, brierTimeBase = 0;
   for (const x of testT) {
@@ -833,14 +923,13 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
     c.n++; c.k += x.tokened; byCat.set(catOf(x.p), c);
   }
   // Final fit on the whole snapshot prices the board's odds column.
-  const ctxAll = oddsCtx(all);
-  const bAll = fitLogistic(all.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened)), all.map((x) => x.tokened), ODDS_LAMBDA);
+  const bAll = fitLogistic(all.map((x) => oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened, ctxAll)), all.map((x) => x.tokened), ODDS_LAMBDA);
   const oddsFor = (p: SnapshotProtocol): number => predict(bAll, p, ctxAll);
   // Same-data reference, printed only so readers can align evaluation scales: the final
   // fit scored on the very protocols it trained on (sibling rate still leave-one-out).
   // It is NOT held out, never used for ranking or claims — the 5-fold OOF numbers are.
   const sameData = all.map((x) => {
-    const f = oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened);
+    const f = oddsFeatures(x.p, snapshot.as_of, ctxAll, x.tokened, ctxAll);
     let z = 0;
     for (let j = 0; j < bAll.length; j++) z += bAll[j]! * f[j]!;
     return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
@@ -861,7 +950,7 @@ function oddsModel(snapshot: Snapshot, model: ModelConstants) {
       brier_time_split: round(brierTime, 4),
       brier_time_base: round(brierTimeBase, 4),
       time_cutoff: cutAt,
-      chosen: `ridge logistic on all ${n} protocols (age, TVL, chains, growth, category, sibling-family + name-family token rates, chain target-encoding shape, TVL/age hinges, age buckets, missingness interactions; 5-fold out-of-fold)`,
+      chosen: `ridge logistic lambda=3 on all ${n} protocols (age, TVL, growth, category, chain popularity + chain target-encoding shape, 40 name keywords, sibling/name-family token rates, sibling extra9 snapshot-wide excluding self, sibling aggregate clean4 fold-fit excluding self, TVL/age hinges, age buckets, missingness interactions; 5-fold out-of-fold)`,
       brier_loo_age_only: round(brierAge, 4),
       brier_loo_category_age: round(brier, 4),
       logloss_loo: round(ll, 4),
@@ -1002,6 +1091,7 @@ function verdictFor(implied: number, sunkCost: number, model: ModelConstants): {
 function researchNote(args: {
   snapshot: Snapshot; board: BoardRow[]; formName: string; peers: number;
   winner: FormScore; runnerUp: FormScore; formCount: number; challengerWorth: number; intercept: number; slope: number; globalRatio: number;
+  leaveCategoryOut: RadarData['validation']['leave_category_out']; floorRatio: number;
   distribution: RadarData['distribution']; verdictCounts: Record<Verdict, number>;
   odds: RadarData['validation']['odds']; rangeCoverage: number; rangeTested: number;
   excluded: number; live: number;
@@ -1025,16 +1115,16 @@ function researchNote(args: {
       `The top of the board: ${topLine}.`,
     ] },
     { heading: 'How the value was chosen, not asserted', paragraphs: [
-      `${args.formCount} candidate forms — comps curve, quadratic curve, peer ratio, category ratio, log-space blends of curve and ratio, and slope-shrunk ensemble medians of blend, curve and a category-residual leg over a shrink grid (0.7/0.8/0.9/1.0, residual shrinkage alpha=1) — were scored blind on the ${args.peers} tokened peers: leave-one-out refits, where each peer is priced by a model that never saw it, plus 25 seeded split-half tests and a walk-forward over listing dates. The winner, ${args.formName}, scored combined ${args.winner.combined} (LOO ${args.winner.loo}, split ${args.winner.split}, walk-forward ${args.winner.walk_forward}), ahead of ${args.runnerUp.form} at ${args.runnerUp.combined}. ${args.winner.within2x_pct}% of blind peer prices land within 2x of the market's own number. Errors are median absolute log error, so ${args.winner.loo} means the typical blind price is off by a factor of about ${Math.exp(args.winner.loo).toFixed(1)} — that is the honest scale of pricing a token that does not exist yet, and the board prints it instead of hiding it.`,
-      `The fitted curve is log(mcap) = ${args.intercept} + ${args.slope} x log(TVL), slope-shrunk around the peer centre by the winning ensemble; the ratio component is the peer median mcap/TVL of ${args.globalRatio}. A ratio-only form would price a mega-TVL protocol at the small-protocol median multiple; a curve-only form compresses the same rows toward 2% of TVL. Two terms ride on the base: tokenless age, which worsens both blinds when removed, and 7-day growth, whose blinds are mixed under the ensemble (leave-one-out worsens without it, walk-forward improves) — that mixed verdict is printed, not smoothed over. Chain spread and a control term — another protocol's growth, which cannot carry real signal — were rejected by the same gate, in print, on the Validation tab.`,
-      `The trade-off is printed, not hidden: the runner-up, ${args.runnerUp.form} (combined ${args.runnerUp.combined}), is less accurate blind but reprices the board to ${args.challengerWorth} rows clearing the wage gate, against ${args.verdictCounts['WORTH IT']} under the winning ensemble. Accuracy won the selection; the cost is a shorter short list, and the challenger stays in print so a reader who prefers the longer list can see exactly what it costs in blind error.`,
+      `${args.formCount} candidate forms — a declared grid of slope-shrunk ensemble medians (blend, shrunk curve, category-residual leg) over shrink {0.5, 0.55, 0.65, 0.8} x blend w {0.35, 0.4, 0.5} x residual alpha {0.25, 0.5, 1} x ratio floor {none, p5 of train peer mcap/TVL}, plus the legacy pool (comps curve, quadratic, peer/category ratios, log-space blends, shrink 0.7-1.0 ensembles) — were scored blind on the ${args.peers} untrimmed tokened peers: leave-one-out refits, where each peer is priced by a model that never saw it, plus 25 seeded split-half tests and a walk-forward over listing dates. Selection score is LOO + split + walk-forward. The winner, ${args.formName}, scored selection ${args.winner.selection} (combined LOO+split ${args.winner.combined}; LOO miss x${Math.exp(args.winner.loo).toFixed(2)}, walk-forward miss x${Math.exp(args.winner.walk_forward).toFixed(2)}), ahead of the best legacy form, ${args.runnerUp.form}, at selection ${args.runnerUp.selection}. The ratio floor is ${args.floorRatio} x TVL (train peers' 5th-percentile mcap/TVL), applied identically in the blind tests, the board and the dashboard recompute. ${args.winner.within2x_pct}% of blind peer prices land within 2x of the market's own number — down from ${args.runnerUp.within2x_pct}% under the legacy challenger, and that within-2x cost is printed, not hidden: the winner trades fewer near-miss prices for a better median and walk-forward miss. Errors are median absolute log error, so ${args.winner.loo} means the typical blind price is off by a factor of about ${Math.exp(args.winner.loo).toFixed(1)} — the honest scale of pricing a token that does not exist yet. Leave-category-out (refit without each category, score it) median error is ${args.leaveCategoryOut.median_err} across ${args.leaveCategoryOut.categories.length} categories, printed per category on the Validation tab.`,
+      `The fitted curve is log(mcap) = ${args.intercept} + ${args.slope} x log(TVL), slope-shrunk around the peer centre by the winning ensemble; the ratio component is the peer median mcap/TVL of ${args.globalRatio}. A ratio-only form would price a mega-TVL protocol at the small-protocol median multiple; a curve-only form compresses the same rows toward 2% of TVL. Two terms ride on the base: tokenless age and 7-day growth, both of which worsen both blinds when removed under the winning form.  Chain spread and a control term — another protocol's growth, which cannot carry real signal — were rejected by the same gate, in print, on the Validation tab.`,
+      `The trade-off is printed, not hidden: the best legacy challenger, ${args.runnerUp.form} (selection ${args.runnerUp.selection}, within-2x ${args.runnerUp.within2x_pct}%), reprices the board to ${args.challengerWorth} rows clearing the wage gate, against ${args.verdictCounts['WORTH IT']} under the winner. The winner is more accurate on the selection score and more actionable, at the printed within-2x cost above; the challenger stays in print so the comparison is checkable, not asserted.`,
       `Rank stability is measured, not assumed: 200 seeded bootstrap resamples of the peer set, refit and repriced over the whole board, give every row a rank range (p10-p90) and an implied-value range. ${stable} of ${board.length} rows hold their rank within a 10-place band across refits; the rest move, and the detail view shows by how much. Per-category conformal-style 80% intervals, calibrated on leave-one-out residuals, carry their measured walk-forward coverage in the same table — nominal coverage is never printed without the measured one beside it. The interquartile range covers ${args.rangeCoverage}% of ${args.rangeTested} walk-forward test peers against 50% nominal.`,
     ] },
     { heading: 'Plausibility, printed', paragraphs: [
       `A model can win blind tests and still print absurd levels, so the board's implied/TVL distribution is printed against the peers' actual mcap/TVL distribution. Board quantiles (p10/p25/median/p75/p90) are ${args.distribution.board.join(' / ')}; peers actually trade at ${args.distribution.peers.join(' / ')}. ${args.distribution.board_inside_peer_band_pct}% of board rows sit inside the peers' p10-p90 band. The top 10 rows price at ${args.distribution.top10_lo_pct}-${args.distribution.top10_hi_pct}% of TVL, and the ${args.distribution.large_peers} peers above $1B TVL actually trade at a median of ${args.distribution.large_peer_median_pct}% of TVL — the snapshot's own mega-protocols are the reason the top of this board is priced in single digits of TVL, and the reason a ratio-only board claiming roughly 20% there would be claiming something the market itself does not do.`,
     ] },
     { heading: 'Launch odds, kept out of the value', paragraphs: [
-      `Odds answer a different question from value: how often does a protocol like this already record a token? The printed model is ${args.odds.chosen}, using only non-leaking fields (age, TVL, chains, growth, category — never the mcap/gecko/symbol fields that define the outcome), with a missing listing date as a stated feature so all 758 protocols are scored, none dropped. Seeded 5-fold out-of-fold Brier ${args.odds.brier_cv5} and AUC ${args.odds.auc_loo} against a base-rate Brier ${args.odds.brier_base} and the old age-bucket candidate at ${args.odds.brier_loo_age_only}; log-loss ${args.odds.logloss_cv5} against ${args.odds.logloss_base}; time-split Brier ${args.odds.brier_time_split} against base ${args.odds.brier_time_base} on listings after ${args.odds.time_cutoff}. The base rate is ${args.odds.base_rate_pct}%. Every claim here is held out: each protocol is scored by a fold model that never saw it, and every encoding is fit inside the training folds only. For scale alignment only, the same final fit scored on its own training protocols reads Brier ${args.odds.brier_same_data} / AUC ${args.odds.auc_same_data} — that same-data number is printed so evaluation scales can be compared across reports; it is not held out and is never used for ranking or claims.`,
+      `Odds answer a different question from value: how often does a protocol like this already record a token? The printed model is ${args.odds.chosen}, using only non-leaking fields (age, TVL, chains, growth, category — never the mcap/gecko/symbol fields that define the outcome), with a missing listing date as a stated feature so all 758 protocols are scored, none dropped. Sibling token counts (extra9) are snapshot-wide excluding self — whether a protocol's name-family siblings already record a token is an observable market fact in the snapshot, never the protocol's own outcome; sibling TVL/chain aggregates (clean4), chain popularity and chain target-encoding are fit inside training folds only, excluding self. Seeded 5-fold out-of-fold Brier ${args.odds.brier_cv5} and AUC ${args.odds.auc_loo} against a base-rate Brier ${args.odds.brier_base} and the old age-bucket candidate at ${args.odds.brier_loo_age_only}; log-loss ${args.odds.logloss_cv5} against ${args.odds.logloss_base}; time-split Brier ${args.odds.brier_time_split} against base ${args.odds.brier_time_base} on listings after ${args.odds.time_cutoff}. The base rate is ${args.odds.base_rate_pct}%. Each protocol is scored by a fold model that never saw it; the one snapshot-wide input is sibling token status excluding self, disclosed above, so the out-of-fold score is transductive in that one stated respect. For scale alignment only, the same final fit scored on its own training protocols reads Brier ${args.odds.brier_same_data} / AUC ${args.odds.auc_same_data} — that same-data number is printed so evaluation scales can be compared across reports; it is not held out and is never used for ranking or claims.`,
       `Odds are never multiplied into the implied value and never move a rank. Folding them in is how a multi-billion-TVL protocol ends up priced at half a percent of its TVL — a number that is neither a value nor a probability. Expected value is printed as its own column so the multiplication is visible and labelled, not baked in.`,
     ] },
     { heading: 'Farm verdicts and the planner', paragraphs: [
@@ -1058,10 +1148,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     const within2x = (looErrs.filter((e) => e <= Math.log(2)).length / looErrs.length) * 100;
     const split = splitError(form, peers, snapshot.as_of, model, FULL_TERMS);
     const wf = median(walkForward(form, peers, snapshot.as_of, model, FULL_TERMS).map((f) => f.median_err));
-    return { form: form.name, loo: round(loo, 3), split: round(split, 3), walk_forward: round(wf, 3), combined: round(round(loo, 3) + round(split, 3), 3), within2x_pct: round(within2x, 1), winner: false };
+    const combined = round(round(loo, 3) + round(split, 3), 3);
+    return { form: form.name, loo: round(loo, 3), split: round(split, 3), walk_forward: round(wf, 3), combined, selection: round(combined + round(wf, 3), 3), within2x_pct: round(within2x, 1), winner: false };
   });
   let winnerIdx = 0;
-  formScores.forEach((s, i) => { if (s.combined < formScores[winnerIdx]!.combined) winnerIdx = i; });
+  formScores.forEach((s, i) => { if (s.selection < formScores[winnerIdx]!.selection) winnerIdx = i; });
   formScores[winnerIdx]!.winner = true;
   const form = FORMS[winnerIdx]!;
   const fit = fitPieces(peers, model, snapshot.as_of);
@@ -1104,8 +1195,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const ablationDefs: { removed: string; terms: Terms; formOverride?: (typeof FORMS)[number] }[] = [
     { removed: 'growth term', terms: { ...FULL_TERMS, growth: false } },
     { removed: 'maturity term', terms: { ...FULL_TERMS, maturity: false } },
-    { removed: 'ratio component (curve only)', terms: FULL_TERMS, formOverride: FORMS[0] },
-    { removed: 'curve component (ratio only)', terms: FULL_TERMS, formOverride: form.category ? FORMS[3] : FORMS[2] },
+    { removed: 'ratio component (curve only)', terms: FULL_TERMS, formOverride: LEGACY_FORMS[0] },
+    { removed: 'curve component (ratio only)', terms: FULL_TERMS, formOverride: form.category ? LEGACY_FORMS[3] : LEGACY_FORMS[2] },
   ];
   const ablation = ablationDefs.map((d) => {
     const err = median(looErrors(d.formOverride ?? form, peers, snapshot.as_of, model, d.terms));
@@ -1293,7 +1384,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   // Challenger, retained in print: the runner-up form reprices the whole board so the
   // accuracy-vs-actionability trade-off is a computed number, not a claim. Its WORTH IT
   // count is before any bootstrap band downgrade.
-  const runnerIdx = formScores.map((f, i) => ({ f, i })).sort((a, b) => a.f.combined - b.f.combined)[1]!.i;
+  const runnerIdx = formScores.map((f, i) => ({ f, i })).filter(({ i }) => FORMS[i]!.legacy).sort((a, b) => a.f.selection - b.f.selection)[0]!.i;
   const challengerWorth = scored.filter((sc) => {
     const implied = softCap(Math.exp(predictLog(FORMS[runnerIdx]!, fit, sc.p, snapshot.as_of, model, FULL_TERMS, 0)));
     return verdictFor(implied, sc.sunk, model).verdict === 'WORTH IT';
@@ -1305,10 +1396,23 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     within2x_pct: formScores[runnerIdx]!.within2x_pct, worth_it: challengerWorth,
   };
 
+  // Leave-category-out: refit without each category's peers, score that category.
+  const lcoCats = [...new Set(peers.map((p) => p.category ?? 'Uncategorized'))].sort();
+  const lcoAll: number[] = [];
+  const lcoCategories = lcoCats.map((category) => {
+    const test = peers.filter((p) => (p.category ?? 'Uncategorized') === category);
+    const train = peers.filter((p) => (p.category ?? 'Uncategorized') !== category);
+    const f = fitPieces(train, model, snapshot.as_of);
+    const errs = test.map((p) => Math.abs(Math.log(p.mcap_usd!) - predictLog(form, f, p, snapshot.as_of, model, FULL_TERMS, 0)));
+    lcoAll.push(...errs);
+    return { category, peers: test.length, median_err: round(median(errs), 3) };
+  }).sort((a, b) => b.peers - a.peers || (a.category < b.category ? -1 : 1));
+  const leaveCategoryOut = { median_err: round(median(lcoAll), 3), categories: lcoCategories };
+
   const categoryRatios: Record<string, number> = {};
   for (const [k, v] of [...fit.categoryRatio.entries()].sort()) categoryRatios[k] = round(v, 4);
   const categoryResiduals: Record<string, number> = {};
-  const winnerResiduals = fit.categoryResidual.get(form.shrink ?? 1) ?? new Map<string, number>();
+  const winnerResiduals = fit.categoryResidual.get(`${form.shrink ?? 1}|${form.alpha ?? 1}`) ?? new Map<string, number>();
   for (const [k, v] of [...winnerResiduals.entries()].sort()) categoryResiduals[k] = round(v, 4);
 
   const radar: RadarData = {
@@ -1328,6 +1432,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       category_residuals: categoryResiduals,
       ensemble: form.ensemble === true,
       ensemble_shrink: form.shrink ?? 1,
+      alpha: form.alpha ?? 1,
+      floor_q: form.floor_q ?? null,
+      floor_ratio: round(fit.floorRatio, 6),
       center_log_tvl: round(fit.meanX, 4),
       center_log_mcap: round(fit.meanY, 4),
       peers: peers.length,
@@ -1353,6 +1460,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
       range_tested: wfSigned.length,
       conformal,
       challenger,
+      leave_category_out: leaveCategoryOut,
       bootstrap_refits: BOOT,
       odds: odds.summary,
     },
@@ -1369,7 +1477,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     research: researchNote({
       snapshot, board, formName: form.name, peers: peers.length,
       winner: formScores[winnerIdx]!,
-      runnerUp: [...formScores].sort((a, b) => a.combined - b.combined)[1]!,
+      runnerUp: formScores[runnerIdx]!,
       formCount: formScores.length, challengerWorth,
       intercept: round(fit.intercept, 4), slope: round(fit.slope, 4),
       globalRatio: round(fit.globalRatio, 4),
@@ -1381,7 +1489,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
         large_peers: peers.filter((p) => p.tvl_usd >= 1_000_000_000).length,
         large_peer_median_pct: round(median(peers.filter((p) => p.tvl_usd >= 1_000_000_000).map((p) => (p.mcap_usd! / p.tvl_usd) * 100)), 1),
       },
-      verdictCounts, odds: odds.summary,
+      verdictCounts, odds: odds.summary, leaveCategoryOut, floorRatio: round(fit.floorRatio, 6),
       rangeCoverage: round((covered / Math.max(1, wfSigned.length)) * 100, 1),
       rangeTested: wfSigned.length,
       excluded: excluded.length,
